@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["schema_version", "stages"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "source": { "type": "object" },
+    "stages": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Z][A-Z0-9]*$" },
+          "name": { "type": "string", "minLength": 1 },
+          "required_artifacts": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+          "required_checks": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+          "approvals_after": { "type": "array", "items": { "type": "string" }, "uniqueItems": true }
+        }
+      }
+    }
+  }
+}

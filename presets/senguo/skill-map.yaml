@@ -1,0 +1,69 @@
+schema_version: 1
+stages:
+  P0:
+    instructions: 检查 sg-cli 是否可用，并登记 sg_cli 检查结果。
+    skills: []
+  S1:
+    instructions: 基于最新 origin/master 创建任务分支，并登记 branch 证据。
+    skills:
+      - gitflow
+  S2:
+    instructions: 完成需求调研和实现方案，登记 implementation_plan 文档。
+    skills:
+      - requirement-implementation-plan
+  S3:
+    instructions: 先应用产品设计规范，再使用已创建并在 Pencil 中打开的 .pen 文件完成可编辑高保真原型、完整视觉评估和需求追踪；登记 prototype_source 与 prototype_review。阶段完成后必须等待用户明确确认原型，未确认前不得开始任何前后端代码开发。
+    skills:
+      - design-standard
+      - pen-prototype-design
+  S4:
+    instructions: 严格依据用户已确认的方案和原型完成适用的前端与后端代码；未经确认不得改变页面结构、交互、字段、状态或视觉资产；涉及 SQL 或数据量时先执行数据量守卫，完成后登记 implementation 检查。
+    skills:
+      - design-standard
+      - backend-change-guard
+      - db-datasize-guard
+  S5:
+    instructions: 使用 iterative-code-review 作为循环控制器，按 review-config 为每个任务仓库选择 Workspace 指定或仓库本地的审查 Skills；两者都没有时回退 code-review-excellence。完成审查修复闭环后登记 code_review_report 与 code_review 检查，并等待用户确认审查结果。
+    skills:
+      - iterative-code-review
+      - code-review-excellence
+    review:
+      controller_skill: iterative-code-review
+      default_review_skill: code-review-excellence
+      repository_skill_candidates:
+        - .agents/skills/review/SKILL.md
+        - .codex/skills/review/SKILL.md
+        - .claude/skills/review/SKILL.md
+      max_fix_rounds: 5
+      require_preflight_confirmation: true
+  S6:
+    instructions: 设计并评审测试用例，登记 test_cases。
+    skills:
+      - review-test-case
+  S7:
+    instructions: 执行适用的接口或前后端联调验证，登记 test_report 和 test_environment 检查。
+    skills:
+      - api-regression-test
+      - local-front-backend-test-loop
+  S7A:
+    instructions: 使用 iterative-code-review 和 review-config 为每个任务仓库执行测试后的最终代码审查与必要修复；没有代码变化时确认 S7 结果仍有效，有修复时必须重跑受影响测试。完成后登记 final_code_review_report、final_code_review 和 post_review_verification。
+    skills:
+      - iterative-code-review
+      - code-review-excellence
+    review:
+      controller_skill: iterative-code-review
+      default_review_skill: code-review-excellence
+      repository_skill_candidates:
+        - .agents/skills/review/SKILL.md
+        - .codex/skills/review/SKILL.md
+        - .claude/skills/review/SKILL.md
+      max_fix_rounds: 5
+      require_preflight_confirmation: true
+  S8:
+    instructions: 生成并归档方案文档，登记 solution_document。
+    skills:
+      - product-report
+  S9:
+    instructions: 完成最终 master MR 交付门禁，登记 master_mr 和 delivery 检查。
+    skills:
+      - create-pr

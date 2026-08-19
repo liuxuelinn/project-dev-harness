@@ -1,0 +1,11 @@
+schema_version: 1
+profiles:
+  standard:
+    name: Standard
+    stages: [CHECK, PLAN, BUILD, DELIVER]
+    skipped: {}
+  docs-only:
+    name: Documentation only
+    stages: [CHECK, PLAN, DELIVER]
+    skipped:
+      BUILD: No runtime behavior changes.

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "event_id", "task_id", "occurred_at", "actor", "type", "payload"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "event_id": { "type": "string", "format": "uuid" },
+    "task_id": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" },
+    "occurred_at": { "type": "string", "format": "date-time" },
+    "actor": { "type": "string", "pattern": "^(user|cli|agent:[a-z0-9][a-z0-9._-]*|[a-z][a-z0-9._-]*)$" },
+    "type": {
+      "enum": [
+        "task.created",
+        "preset.bound",
+        "preset.migrated",
+        "profile.selected",
+        "stage.started",
+        "stage.completed",
+        "stage.skipped",
+        "stage.blocked",
+        "stage.unblocked",
+        "approval.required",
+        "approval.granted",
+        "artifact.recorded",
+        "check.recorded",
+        "task.completed"
+      ]
+    },
+    "payload": { "type": "object" }
+  }
+}

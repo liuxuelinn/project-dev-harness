@@ -1,0 +1,7 @@
+schema_version: 1
+id: basic
+name: Basic project workflow
+version: 1.0.0
+stages_file: ./stages.yaml
+profiles_file: ./task-profiles.yaml
+skill_map_file: ./skill-map.yaml

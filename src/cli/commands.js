@@ -1,0 +1,420 @@
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import YAML from 'yaml'
+import { HarnessError, invariant } from '../errors.js'
+import { createEvent } from '../events/event.js'
+import { projectEvents } from '../projector/reducer.js'
+import {
+  assertCanApprove,
+  assertCanBlockStage,
+  assertCanCompleteStage,
+  assertCanCompleteTask,
+  assertCanRecordEvidence,
+  assertCanRequireApproval,
+  assertCanSkipStage,
+  assertCanStartStage,
+  assertCanUnblock,
+  assertPresetCurrent,
+  presetMatches,
+} from '../workflow/gates.js'
+import {
+  appendEvents,
+  ensureArtifactValue,
+  loadTask,
+  mutateTask,
+  rebuildTask,
+  writeProjection,
+} from '../workspace/store.js'
+import { assertTaskId, resolveInside, safeDocumentDirectoryName, taskPaths } from '../workspace/paths.js'
+import { actorOption, requireOption, requirePositional } from './args.js'
+import { resolveReviewConfiguration } from '../workflow/review.js'
+
+async function mutateBoundTask(context, taskId, buildEvents) {
+  return mutateTask(context.workspace, taskId, context.config.validators, (state, events) => {
+    assertPresetCurrent(context.config, state)
+    return buildEvents(state, events)
+  })
+}
+
+function relativeToWorkspace(workspace, absolutePath) {
+  return path.relative(workspace.root, absolutePath) || '.'
+}
+
+async function resolveDocumentDirectory(workspace, taskId, name, requested) {
+  if (requested) {
+    const absolute = resolveInside(workspace.root, requested, 'document_dir')
+    const relativeToStore = path.relative(workspace.documentStore, absolute)
+    invariant(!relativeToStore.startsWith('..') && !path.isAbsolute(relativeToStore), 'document_dir 必须位于 document_store 中。', 'DOCUMENT_PATH_INVALID')
+    await fs.mkdir(absolute, { recursive: true })
+    return absolute
+  }
+
+  await fs.mkdir(workspace.documentStore, { recursive: true })
+  const matches = (await fs.readdir(workspace.documentStore, { withFileTypes: true }))
+    .filter((entry) => entry.isDirectory() && (entry.name === taskId || entry.name.startsWith(`${taskId}-`)))
+  invariant(matches.length <= 1, `找到多个以 ${taskId} 开头的文档目录，请使用 --document-dir 指定。`, 'DOCUMENT_PATH_AMBIGUOUS')
+  const directory = matches[0]
+    ? path.join(workspace.documentStore, matches[0].name)
+    : path.join(workspace.documentStore, safeDocumentDirectoryName(taskId, name))
+  await fs.mkdir(directory, { recursive: true })
+  return directory
+}
+
+export async function initCommand(context, positional, options) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const name = requireOption(options, 'name')
+  const productId = requireOption(options, 'product')
+  const profileId = requireOption(options, 'profile')
+  const product = context.config.products[productId]
+  const profile = context.config.profiles[profileId]
+  invariant(product, `未知产品：${productId}`, 'PRODUCT_UNKNOWN')
+  invariant(profile, `未知任务画像：${profileId}`, 'PROFILE_UNKNOWN')
+
+  for (const repository of product.repositories) {
+    invariant(context.workspace.repositories[repository], `工作空间缺少仓库映射：${repository}`, 'REPOSITORY_NOT_CONFIGURED')
+    await fs.access(context.workspace.repositories[repository])
+  }
+
+  const documentDirectory = await resolveDocumentDirectory(
+    context.workspace,
+    taskId,
+    name,
+    options['document-dir'] ? String(options['document-dir']) : null,
+  )
+  const paths = taskPaths(context.workspace, taskId)
+  const actor = actorOption(options)
+  const allStages = context.config.stages.map(({ id, name: stageName }) => ({ id, name: stageName }))
+  const events = [
+    createEvent({
+      taskId,
+      actor,
+      type: 'task.created',
+      payload: {
+        name,
+        product: productId,
+        product_name: product.name,
+        repositories: product.repositories,
+        document_dir: relativeToWorkspace(context.workspace, documentDirectory),
+      },
+    }),
+    createEvent({
+      taskId,
+      actor,
+      type: 'preset.bound',
+      payload: {
+        id: context.config.preset.id,
+        name: context.config.preset.name,
+        version: context.config.preset.version,
+        fingerprint: context.config.preset.fingerprint,
+      },
+    }),
+    createEvent({
+      taskId,
+      actor,
+      type: 'profile.selected',
+      payload: {
+        profile: profileId,
+        profile_name: profile.name,
+        selected_stages: profile.stages,
+        all_stages: allStages,
+      },
+    }),
+  ]
+
+  for (const stage of allStages.filter(({ id }) => !profile.stages.includes(id))) {
+    events.push(createEvent({
+      taskId,
+      actor,
+      type: 'stage.skipped',
+      payload: {
+        stage: stage.id,
+        reason: profile.skipped?.[stage.id] ?? '当前任务画像未选择该阶段。',
+      },
+    }))
+  }
+
+  await appendEvents(paths, events, context.config.validators, { exclusive: true })
+  const state = projectEvents(events, taskId)
+  await writeProjection(paths, state)
+  return state
+}
+
+export async function statusCommand(context, positional) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const loaded = await loadTask(context.workspace, taskId, context.config.validators)
+  return {
+    ...loaded.state,
+    projection_valid: loaded.projectionMatches,
+    preset_valid: presetMatches(context.config, loaded.state),
+  }
+}
+
+export async function startStageCommand(context, positional, options) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const stage = requirePositional(positional, 1, 'stage')
+  return (await mutateBoundTask(context, taskId, (state) => {
+    assertCanStartStage(context.config, state, stage)
+    return [createEvent({ taskId, actor: actorOption(options), type: 'stage.started', payload: { stage } })]
+  })).state
+}
+
+export async function completeStageCommand(context, positional, options) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const stage = requirePositional(positional, 1, 'stage')
+  return (await mutateBoundTask(context, taskId, (state, events) => {
+    assertCanCompleteStage(context.config, state, stage)
+    const actor = actorOption(options)
+    const completion = createEvent({ taskId, actor, type: 'stage.completed', payload: { stage } })
+    const definition = context.config.stages.find((item) => item.id === stage)
+    const approvalEvents = (definition.approvals_after ?? [])
+      .filter((name) => state.approvals[name]?.status !== 'granted')
+      .map((name) => createEvent({
+        taskId,
+        actor,
+        type: 'approval.required',
+        payload: {
+          name,
+          scope: stage,
+          reason: `${stage} 完成后进入下一阶段前必须获得 ${name} 确认。`,
+        },
+      }))
+    const additions = [completion, ...approvalEvents]
+    const afterCompletion = projectEvents([...events, ...additions], taskId)
+    if (afterCompletion.current_stage !== null) return additions
+    assertCanCompleteTask(afterCompletion)
+    return [
+      ...additions,
+      createEvent({ taskId, actor, type: 'task.completed', payload: {} }),
+    ]
+  })).state
+}
+
+export async function skipStageCommand(context, positional, options) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const stage = requirePositional(positional, 1, 'stage')
+  const reason = requireOption(options, 'reason')
+  return (await mutateBoundTask(context, taskId, (state) => {
+    assertCanSkipStage(state, stage)
+    return [createEvent({ taskId, actor: actorOption(options), type: 'stage.skipped', payload: { stage, reason } })]
+  })).state
+}
+
+export async function blockCommand(context, positional, options) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const stage = requirePositional(positional, 1, 'stage')
+  const reason = requireOption(options, 'reason')
+  const result = await mutateBoundTask(context, taskId, (state) => {
+    assertCanBlockStage(state, stage)
+    return [createEvent({ taskId, actor: actorOption(options), type: 'stage.blocked', payload: { stage, reason } })]
+  })
+  return result.state
+}
+
+export async function unblockCommand(context, positional, options) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const blockerId = requirePositional(positional, 1, 'blocker-id')
+  return (await mutateBoundTask(context, taskId, (state) => {
+    assertCanUnblock(state, blockerId)
+    return [createEvent({
+      taskId,
+      actor: actorOption(options),
+      type: 'stage.unblocked',
+      payload: { blocker_id: blockerId, note: options.note ? String(options.note) : null },
+    })]
+  })).state
+}
+
+export async function requireApprovalCommand(context, positional, options) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const name = requirePositional(positional, 1, 'approval-name')
+  const reason = requireOption(options, 'reason')
+  const scope = options.scope ? String(options.scope) : null
+  return (await mutateBoundTask(context, taskId, (state) => {
+    assertCanRequireApproval(context.config, state, name, scope)
+    return [createEvent({
+      taskId,
+      actor: actorOption(options),
+      type: 'approval.required',
+      payload: { name, scope, reason },
+    })]
+  })).state
+}
+
+export async function approveCommand(context, positional, options) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const name = requirePositional(positional, 1, 'approval-name')
+  const actor = actorOption(options)
+  invariant(actor === 'user', '审批必须显式使用 --actor user，并且只能在用户明确确认后记录。', 'APPROVAL_ACTOR_REQUIRED')
+  return (await mutateBoundTask(context, taskId, (state) => {
+    assertCanApprove(context.config, state, name)
+    return [createEvent({
+      taskId,
+      actor,
+      type: 'approval.granted',
+      payload: { name, note: options.note ? String(options.note) : null },
+    })]
+  })).state
+}
+
+export async function recordArtifactCommand(context, positional, options) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const type = requirePositional(positional, 1, 'artifact-type')
+  const rawValue = requirePositional(positional, 2, 'artifact-value')
+  const stage = requireOption(options, 'stage')
+  const kind = requireOption(options, 'kind')
+  const value = await ensureArtifactValue(context.workspace, kind, rawValue)
+  return (await mutateBoundTask(context, taskId, (state) => {
+    assertCanRecordEvidence(context.config, state, stage)
+    return [createEvent({
+      taskId,
+      actor: actorOption(options),
+      type: 'artifact.recorded',
+      payload: { stage, type, kind, value, summary: options.summary ? String(options.summary) : null },
+    })]
+  })).state
+}
+
+export async function recordCheckCommand(context, positional, options) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const name = requirePositional(positional, 1, 'check-name')
+  const stage = requireOption(options, 'stage')
+  const result = requireOption(options, 'result')
+  invariant(['passed', 'failed'].includes(result), '--result 只支持 passed 或 failed。', 'CHECK_RESULT_INVALID')
+  let evidence = null
+  if (options.evidence) evidence = await ensureArtifactValue(context.workspace, 'path', String(options.evidence))
+  return (await mutateBoundTask(context, taskId, (state) => {
+    assertCanRecordEvidence(context.config, state, stage)
+    return [createEvent({
+      taskId,
+      actor: actorOption(options),
+      type: 'check.recorded',
+      payload: { stage, name, result, evidence, summary: options.summary ? String(options.summary) : null },
+    })]
+  })).state
+}
+
+export async function validateCommand(context, positional) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const loaded = await loadTask(context.workspace, taskId, context.config.validators)
+  invariant(loaded.projectionMatches, 'task.yaml 与 events.jsonl 不一致，请执行 rebuild。', 'PROJECTION_MISMATCH')
+  assertPresetCurrent(context.config, loaded.state)
+  return {
+    task_id: taskId,
+    valid: true,
+    event_count: loaded.events.length,
+    last_event_id: loaded.state.last_event_id,
+  }
+}
+
+export async function presetStatusCommand(context, positional) {
+  const taskId = positional[0] ? assertTaskId(positional[0]) : null
+  const current = {
+    id: context.config.preset.id,
+    name: context.config.preset.name,
+    version: context.config.preset.version,
+    fingerprint: context.config.preset.fingerprint,
+    path: context.config.preset.path,
+  }
+  if (!taskId) return { current }
+  const loaded = await loadTask(context.workspace, taskId, context.config.validators)
+  return {
+    task_id: taskId,
+    current,
+    bound: loaded.state.preset,
+    matches: presetMatches(context.config, loaded.state),
+  }
+}
+
+export async function reviewConfigCommand(context, positional, options) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const loaded = await loadTask(context.workspace, taskId, context.config.validators)
+  assertPresetCurrent(context.config, loaded.state)
+  const stage = options.stage ? String(options.stage) : loaded.state.current_stage
+  invariant(stage, '任务当前没有可审查阶段，请使用 --stage 指定。', 'STAGE_REQUIRED')
+  return resolveReviewConfiguration(context.config, context.workspace, loaded.state, stage)
+}
+
+export async function bindPresetCommand(context, positional, options) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const actor = actorOption(options)
+  invariant(actor === 'user', 'Preset 绑定必须显式使用 --actor user。', 'PRESET_ACTOR_REQUIRED')
+  return (await mutateTask(context.workspace, taskId, context.config.validators, (state) => {
+    invariant(state.preset === null, '任务已经绑定 Preset；如需更新请使用 migrate-preset。', 'PRESET_ALREADY_BOUND')
+    return [createEvent({
+      taskId,
+      actor,
+      type: 'preset.bound',
+      payload: {
+        id: context.config.preset.id,
+        name: context.config.preset.name,
+        version: context.config.preset.version,
+        fingerprint: context.config.preset.fingerprint,
+        note: options.note ? String(options.note) : null,
+      },
+    })]
+  })).state
+}
+
+export async function migratePresetCommand(context, positional, options) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const actor = actorOption(options)
+  const note = requireOption(options, 'note')
+  invariant(actor === 'user', 'Preset 迁移必须显式使用 --actor user。', 'PRESET_ACTOR_REQUIRED')
+  return (await mutateTask(context.workspace, taskId, context.config.validators, (state) => {
+    invariant(state.preset !== null, '任务尚未绑定 Preset，请先使用 bind-preset。', 'PRESET_NOT_BOUND')
+    invariant(!presetMatches(context.config, state), '任务已经使用当前 Preset，无需迁移。', 'PRESET_ALREADY_CURRENT')
+    return [createEvent({
+      taskId,
+      actor,
+      type: 'preset.migrated',
+      payload: {
+        id: context.config.preset.id,
+        name: context.config.preset.name,
+        version: context.config.preset.version,
+        fingerprint: context.config.preset.fingerprint,
+        note,
+      },
+    })]
+  })).state
+}
+
+export async function rebuildCommand(context, positional) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  return (await rebuildTask(context.workspace, taskId, context.config.validators)).state
+}
+
+export async function traceCommand(context, positional) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const loaded = await loadTask(context.workspace, taskId, context.config.validators)
+  return loaded.events.map((event, index) => ({
+    seq: index + 1,
+    occurred_at: event.occurred_at,
+    actor: event.actor,
+    type: event.type,
+    summary: summarizeEvent(event),
+    event_id: event.event_id,
+  }))
+}
+
+function summarizeEvent(event) {
+  const payload = event.payload
+  if (payload.stage) return `${payload.stage}${payload.reason ? `：${payload.reason}` : ''}`
+  if (event.type.startsWith('preset.')) return `${payload.id}@${payload.version}`
+  if (payload.name) return payload.name
+  if (payload.type) return `${payload.type}=${payload.value}`
+  return ''
+}
+
+export function printResult(result, options = {}) {
+  if (options.json) {
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
+    return
+  }
+  if (Array.isArray(result)) {
+    for (const row of result) {
+      process.stdout.write(`${String(row.seq).padStart(3, '0')} ${row.occurred_at} ${row.actor.padEnd(5)} ${row.type.padEnd(20)} ${row.summary}\n`)
+    }
+    return
+  }
+  process.stdout.write(YAML.stringify(result))
+}

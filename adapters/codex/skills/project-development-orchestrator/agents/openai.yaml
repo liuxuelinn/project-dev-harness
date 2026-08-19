@@ -1,0 +1,4 @@
+interface:
+  display_name: "项目研发流程编排"
+  short_description: "按 Workspace、Preset 与仓库规范编排并监督项目研发交付流程"
+  default_prompt: "使用 $project-development-orchestrator 初始化或恢复当前项目研发任务，并按 Preset 门禁继续执行。"

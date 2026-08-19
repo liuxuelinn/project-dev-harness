@@ -1,0 +1,18 @@
+schema_version: 1
+source:
+  name: basic-test-workflow
+  version: 1.0.0
+stages:
+  - id: CHECK
+    name: Environment check
+    required_checks: [environment]
+  - id: PLAN
+    name: Plan
+    required_artifacts: [plan]
+    approvals_after: [review]
+  - id: BUILD
+    name: Build
+    required_checks: [implementation]
+  - id: DELIVER
+    name: Deliver
+    required_artifacts: [release]

@@ -1,0 +1,14 @@
+schema_version: 1
+stages:
+  CHECK:
+    instructions: Check the local environment.
+    skills: []
+  PLAN:
+    instructions: Create and approve an implementation plan.
+    skills: []
+  BUILD:
+    instructions: Implement and verify the change.
+    skills: []
+  DELIVER:
+    instructions: Record the delivery artifact.
+    skills: []

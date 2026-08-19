@@ -1,0 +1,7 @@
+schema_version: 1
+id: senguo
+name: 森果研发交付流程
+version: 2.3.0
+stages_file: ./stages.yaml
+profiles_file: ./task-profiles.yaml
+skill_map_file: ./skill-map.yaml
