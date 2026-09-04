@@ -123,10 +123,11 @@ products:
   const implementationStage = runtime.stages.find((stage) => stage.id === 'S4')
   const reviewStage = runtime.stages.find((stage) => stage.id === 'S5')
   const finalReviewStage = runtime.stages.find((stage) => stage.id === 'S7A')
-  assert.equal(runtime.preset.version, '2.3.0')
+  assert.equal(runtime.preset.version, '3.1.0')
   assert.deepEqual(prototypeStage.required_artifacts, ['prototype_source'])
   assert.deepEqual(prototypeStage.required_checks, ['prototype_review'])
   assert.deepEqual(prototypeStage.approvals_after, ['prototype'])
+  assert.equal(prototypeStage.allow_user_skip, true)
   assert.equal(implementationStage.name, '前后端代码开发')
   assert.deepEqual(implementationStage.required_checks, ['implementation'])
   assert.deepEqual(reviewStage.required_artifacts, ['code_review_report'])
@@ -135,6 +136,20 @@ products:
   assert.equal(runtime.preset.skillMap.S5.review.controller_skill, 'iterative-code-review')
   assert.equal(runtime.preset.skillMap.S5.review.default_review_skill, 'code-review-excellence')
   assert.equal(runtime.preset.skillMap.S5.review.max_fix_rounds, 5)
+  assert.deepEqual(runtime.preset.skillMap.S5.outputs.artifacts, ['code_review_report'])
+  assert.deepEqual(runtime.preset.skillMap.S5.outputs.checks, ['code_review'])
+  assert.deepEqual(runtime.preset.skillMap.S5.approvals, ['code_review'])
+  assert.deepEqual(runtime.evidenceCatalog.artifacts.code_review_report.allowed_kinds, ['path', 'url'])
+  const contract = JSON.parse((await runCli(root, ['stage-contract', 'S5', '--json'])).stdout)
+  assert.equal(contract.stage.id, 'S5')
+  assert.deepEqual(contract.outputs.artifacts[0], {
+    id: 'code_review_report',
+    name: '代码审查报告',
+    description: '记录审查发现、修复结果、验证结果和干净复审结论的报告。',
+    allowed_kinds: ['path', 'url'],
+  })
+  assert.equal(contract.outputs.checks[0].id, 'code_review')
+  assert.equal(contract.approvals[0].actor, 'user')
   assert.deepEqual(finalReviewStage.required_artifacts, ['final_code_review_report'])
   assert.deepEqual(finalReviewStage.required_checks, ['final_code_review', 'post_review_verification'])
   assert.equal(runtime.preset.skillMap.S7A.review.controller_skill, 'iterative-code-review')

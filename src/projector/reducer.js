@@ -140,8 +140,18 @@ function applyEvent(state, event) {
     }
     case 'stage.skipped': {
       const stage = getStage(state, payload.stage)
-      invariant(!stage.selected, `${payload.stage} 已被任务画像选中，不能通过画像跳过。`, 'EVENT_DOMAIN_INVALID')
-      invariant(stage.status === 'pending', `${payload.stage} 不能从 ${stage.status} 跳过。`, 'EVENT_DOMAIN_INVALID')
+      if (stage.selected) {
+        invariant(payload.runtime_skip === true, `${payload.stage} 缺少运行时跳过标记。`, 'EVENT_DOMAIN_INVALID')
+        invariant(event.actor === 'user', `${payload.stage} 只能由用户跳过。`, 'EVENT_DOMAIN_INVALID')
+        invariant(state.current_stage === payload.stage, `${payload.stage} 不是当前阶段。`, 'EVENT_DOMAIN_INVALID')
+        invariant(
+          ['pending', 'in_progress'].includes(stage.status),
+          `${payload.stage} 不能从 ${stage.status} 跳过。`,
+          'EVENT_DOMAIN_INVALID',
+        )
+      } else {
+        invariant(stage.status === 'pending', `${payload.stage} 不能从 ${stage.status} 跳过。`, 'EVENT_DOMAIN_INVALID')
+      }
       stage.status = 'skipped'
       stage.skipped_at = event.occurred_at
       stage.skip_reason = payload.reason
@@ -235,7 +245,11 @@ function applyEvent(state, event) {
     case 'task.completed': {
       invariant(state.blockers.every((blocker) => blocker.status !== 'open'), '仍有阻塞项，不能完成任务。', 'EVENT_DOMAIN_INVALID')
       invariant(Object.values(state.approvals).every((approval) => approval.status !== 'pending'), '仍有待审批项，不能完成任务。', 'EVENT_DOMAIN_INVALID')
-      invariant(state.selected_stages.every((id) => state.stages[id].status === 'completed'), '仍有未完成阶段。', 'EVENT_DOMAIN_INVALID')
+      invariant(
+        state.selected_stages.every((id) => ['completed', 'skipped'].includes(state.stages[id].status)),
+        '仍有未完成阶段。',
+        'EVENT_DOMAIN_INVALID',
+      )
       state.status = 'completed'
       break
     }

@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "stages"],
+  "properties": {
+    "schema_version": { "const": 2 },
+    "stages": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[A-Z][A-Z0-9]*$" },
+      "additionalProperties": { "$ref": "#/$defs/stage" }
+    }
+  },
+  "$defs": {
+    "identifierList": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+      "uniqueItems": true
+    },
+    "stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instructions", "skills", "outputs", "approvals"],
+      "properties": {
+        "instructions": { "type": "string", "minLength": 1 },
+        "skills": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "outputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["artifacts", "checks"],
+          "properties": {
+            "artifacts": { "$ref": "#/$defs/identifierList" },
+            "checks": { "$ref": "#/$defs/identifierList" }
+          }
+        },
+        "approvals": { "$ref": "#/$defs/identifierList" },
+        "review": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["controller_skill", "default_review_skill", "repository_skill_candidates", "max_fix_rounds", "require_preflight_confirmation"],
+          "properties": {
+            "controller_skill": { "type": "string", "minLength": 1 },
+            "default_review_skill": { "type": "string", "minLength": 1 },
+            "repository_skill_candidates": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "max_fix_rounds": { "type": "integer", "minimum": 1 },
+            "require_preflight_confirmation": { "const": true }
+          }
+        }
+      }
+    }
+  }
+}

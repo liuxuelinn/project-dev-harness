@@ -1,0 +1,22 @@
+schema_version: 1
+artifacts:
+  plan:
+    name: Plan
+    description: Approved implementation plan.
+    allowed_kinds: [path, url]
+  release:
+    name: Release
+    description: Delivery reference.
+    allowed_kinds: [path, url, text]
+checks:
+  environment:
+    name: Environment
+    description: Local environment is ready.
+  implementation:
+    name: Implementation
+    description: Implementation verification passed.
+approvals:
+  review:
+    name: Review approval
+    description: User approved the plan.
+    actor: user

@@ -1,4 +1,4 @@
-schema_version: 1
+schema_version: 2
 source:
   name: basic-test-workflow
   version: 1.0.0
@@ -13,6 +13,7 @@ stages:
   - id: BUILD
     name: Build
     required_checks: [implementation]
+    allow_user_skip: true
   - id: DELIVER
     name: Deliver
     required_artifacts: [release]

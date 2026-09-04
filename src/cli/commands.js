@@ -14,6 +14,7 @@ import {
   assertCanSkipStage,
   assertCanStartStage,
   assertCanUnblock,
+  assertEvidenceCurrent,
   assertPresetCurrent,
   presetMatches,
 } from '../workflow/gates.js'
@@ -32,6 +33,7 @@ import { resolveReviewConfiguration } from '../workflow/review.js'
 async function mutateBoundTask(context, taskId, buildEvents) {
   return mutateTask(context.workspace, taskId, context.config.validators, (state, events) => {
     assertPresetCurrent(context.config, state)
+    assertEvidenceCurrent(context.config, state)
     return buildEvents(state, events)
   })
 }
@@ -193,9 +195,15 @@ export async function skipStageCommand(context, positional, options) {
   const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
   const stage = requirePositional(positional, 1, 'stage')
   const reason = requireOption(options, 'reason')
+  const actor = actorOption(options)
   return (await mutateBoundTask(context, taskId, (state) => {
-    assertCanSkipStage(state, stage)
-    return [createEvent({ taskId, actor: actorOption(options), type: 'stage.skipped', payload: { stage, reason } })]
+    assertCanSkipStage(context.config, state, stage, actor)
+    return [createEvent({
+      taskId,
+      actor,
+      type: 'stage.skipped',
+      payload: { stage, reason, runtime_skip: Boolean(state.stages[stage]?.selected) },
+    })]
   })).state
 }
 
@@ -244,7 +252,9 @@ export async function approveCommand(context, positional, options) {
   const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
   const name = requirePositional(positional, 1, 'approval-name')
   const actor = actorOption(options)
-  invariant(actor === 'user', '审批必须显式使用 --actor user，并且只能在用户明确确认后记录。', 'APPROVAL_ACTOR_REQUIRED')
+  const approval = context.config.evidenceCatalog.approvals[name]
+  invariant(approval, `审批项 ${name} 未在 Evidence Catalog 中定义。`, 'APPROVAL_UNKNOWN')
+  invariant(actor === approval.actor, `审批 ${name} 必须显式使用 --actor ${approval.actor}。`, 'APPROVAL_ACTOR_REQUIRED')
   return (await mutateBoundTask(context, taskId, (state) => {
     assertCanApprove(context.config, state, name)
     return [createEvent({
@@ -262,6 +272,16 @@ export async function recordArtifactCommand(context, positional, options) {
   const rawValue = requirePositional(positional, 2, 'artifact-value')
   const stage = requireOption(options, 'stage')
   const kind = requireOption(options, 'kind')
+  const stageDefinition = context.config.stages.find((item) => item.id === stage)
+  invariant(stageDefinition, `未知阶段：${stage}`, 'STAGE_UNKNOWN')
+  invariant(
+    (stageDefinition.required_artifacts ?? []).includes(type),
+    `${stage} 未声明产物 ${type}。`,
+    'ARTIFACT_UNDECLARED',
+  )
+  const artifact = context.config.evidenceCatalog.artifacts[type]
+  invariant(artifact, `产物 ${type} 未在 Evidence Catalog 中定义。`, 'EVIDENCE_UNKNOWN')
+  invariant(artifact.allowed_kinds.includes(kind), `产物 ${type} 不支持 ${kind}，允许：${artifact.allowed_kinds.join(', ')}。`, 'ARTIFACT_KIND_FORBIDDEN')
   const value = await ensureArtifactValue(context.workspace, kind, rawValue)
   return (await mutateBoundTask(context, taskId, (state) => {
     assertCanRecordEvidence(context.config, state, stage)
@@ -279,6 +299,14 @@ export async function recordCheckCommand(context, positional, options) {
   const name = requirePositional(positional, 1, 'check-name')
   const stage = requireOption(options, 'stage')
   const result = requireOption(options, 'result')
+  const stageDefinition = context.config.stages.find((item) => item.id === stage)
+  invariant(stageDefinition, `未知阶段：${stage}`, 'STAGE_UNKNOWN')
+  invariant(
+    (stageDefinition.required_checks ?? []).includes(name),
+    `${stage} 未声明检查 ${name}。`,
+    'CHECK_UNDECLARED',
+  )
+  invariant(context.config.evidenceCatalog.checks[name], `检查 ${name} 未在 Evidence Catalog 中定义。`, 'EVIDENCE_UNKNOWN')
   invariant(['passed', 'failed'].includes(result), '--result 只支持 passed 或 failed。', 'CHECK_RESULT_INVALID')
   let evidence = null
   if (options.evidence) evidence = await ensureArtifactValue(context.workspace, 'path', String(options.evidence))
@@ -298,6 +326,7 @@ export async function validateCommand(context, positional) {
   const loaded = await loadTask(context.workspace, taskId, context.config.validators)
   invariant(loaded.projectionMatches, 'task.yaml 与 events.jsonl 不一致，请执行 rebuild。', 'PROJECTION_MISMATCH')
   assertPresetCurrent(context.config, loaded.state)
+  assertEvidenceCurrent(context.config, loaded.state)
   return {
     task_id: taskId,
     valid: true,
@@ -322,6 +351,34 @@ export async function presetStatusCommand(context, positional) {
     current,
     bound: loaded.state.preset,
     matches: presetMatches(context.config, loaded.state),
+  }
+}
+
+export async function stageContractCommand(context, positional) {
+  const stageId = requirePositional(positional, 0, 'stage')
+  const stage = context.config.stages.find((item) => item.id === stageId)
+  invariant(stage, `未知阶段：${stageId}`, 'STAGE_UNKNOWN')
+  const mapping = context.config.preset.skillMap[stageId]
+  invariant(mapping, `Skill Map 缺少阶段 ${stageId}。`, 'CONFIG_INVALID')
+  return {
+    preset: {
+      id: context.config.preset.id,
+      version: context.config.preset.version,
+      fingerprint: context.config.preset.fingerprint,
+    },
+    stage: {
+      id: stage.id,
+      name: stage.name,
+      allow_user_skip: stage.allow_user_skip === true,
+    },
+    instructions: mapping.instructions,
+    skills: mapping.skills,
+    outputs: {
+      artifacts: mapping.outputs.artifacts.map((id) => ({ id, ...context.config.evidenceCatalog.artifacts[id] })),
+      checks: mapping.outputs.checks.map((id) => ({ id, ...context.config.evidenceCatalog.checks[id] })),
+    },
+    approvals: mapping.approvals.map((id) => ({ id, ...context.config.evidenceCatalog.approvals[id] })),
+    review: mapping.review ?? null,
   }
 }
 
@@ -363,6 +420,7 @@ export async function migratePresetCommand(context, positional, options) {
   return (await mutateTask(context.workspace, taskId, context.config.validators, (state) => {
     invariant(state.preset !== null, '任务尚未绑定 Preset，请先使用 bind-preset。', 'PRESET_NOT_BOUND')
     invariant(!presetMatches(context.config, state), '任务已经使用当前 Preset，无需迁移。', 'PRESET_ALREADY_CURRENT')
+    assertEvidenceCurrent(context.config, state)
     return [createEvent({
       taskId,
       actor,

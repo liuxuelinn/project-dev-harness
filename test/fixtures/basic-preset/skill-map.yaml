@@ -1,14 +1,30 @@
-schema_version: 1
+schema_version: 2
 stages:
   CHECK:
     instructions: Check the local environment.
     skills: []
+    outputs:
+      artifacts: []
+      checks: [environment]
+    approvals: []
   PLAN:
     instructions: Create and approve an implementation plan.
     skills: []
+    outputs:
+      artifacts: [plan]
+      checks: []
+    approvals: [review]
   BUILD:
     instructions: Implement and verify the change.
     skills: []
+    outputs:
+      artifacts: []
+      checks: [implementation]
+    approvals: []
   DELIVER:
     instructions: Record the delivery artifact.
     skills: []
+    outputs:
+      artifacts: [release]
+      checks: []
+    approvals: []

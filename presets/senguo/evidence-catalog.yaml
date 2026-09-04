@@ -1,0 +1,76 @@
+schema_version: 1
+artifacts:
+  branch:
+    name: 任务分支
+    description: 基于最新 origin/master 创建的任务分支名称或引用。
+    allowed_kinds: [text, url]
+  implementation_plan:
+    name: 需求实现方案
+    description: 经过调研并供用户确认的需求实现方案文档。
+    allowed_kinds: [path, url]
+  prototype_source:
+    name: 原型源文件
+    description: 可继续编辑和评审的原型源文件或原型链接。
+    allowed_kinds: [path, url]
+  code_review_report:
+    name: 代码审查报告
+    description: 记录审查发现、修复结果、验证结果和干净复审结论的报告。
+    allowed_kinds: [path, url]
+  test_cases:
+    name: 测试用例
+    description: 覆盖正常、异常、边界和回归场景的测试用例文档。
+    allowed_kinds: [path, url]
+  test_report:
+    name: 测试报告
+    description: 记录测试范围、环境、执行结果和剩余风险的报告。
+    allowed_kinds: [path, url]
+  final_code_review_report:
+    name: 最终代码审查报告
+    description: 测试完成后的最终审查、必要修复和复验结论。
+    allowed_kinds: [path, url]
+  solution_document:
+    name: 方案归档文档
+    description: 汇总最终实现、验证和交付信息的归档文档。
+    allowed_kinds: [path, url]
+  master_mr:
+    name: Master 合并请求
+    description: 面向 master 分支的最终合并请求地址。
+    allowed_kinds: [url]
+checks:
+  sg_cli:
+    name: sg-cli 可用性
+    description: sg-cli 已安装且当前环境可以正常调用。
+  prototype_review:
+    name: 原型评审
+    description: 原型已完成视觉、交互和需求追踪检查。
+  implementation:
+    name: 实现检查
+    description: 已按确认方案实现代码并完成适用的静态或局部验证。
+  code_review:
+    name: 代码审查
+    description: 代码审查与修复闭环完成，严重问题已经清零。
+  test_environment:
+    name: 测试环境验证
+    description: 功能已在指定测试环境或联调环境完成验证。
+  final_code_review:
+    name: 最终代码审查
+    description: 测试完成后的最终代码审查与必要修复已经完成。
+  post_review_verification:
+    name: 审查后复验
+    description: 最终审查后的受影响测试已经重跑，或已确认原测试结果仍然有效。
+  delivery:
+    name: 交付检查
+    description: 最终交付门禁、提交状态和合并请求信息已经核验。
+approvals:
+  plan:
+    name: 方案确认
+    description: 用户明确确认需求实现方案后才允许继续。
+    actor: user
+  prototype:
+    name: 原型确认
+    description: 用户明确确认原型设计后才允许开始代码开发。
+    actor: user
+  code_review:
+    name: 代码审查结果确认
+    description: 用户明确确认代码审查与修复结果后才允许进入测试阶段。
+    actor: user

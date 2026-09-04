@@ -40,13 +40,14 @@ node <runtime-home>/bin/dev-harness.mjs preset-status <task-id> --workspace <wor
 ## 阶段循环
 
 1. 读取 `current_stage`、阶段状态、审批、阻塞项和缺失证据。
-2. 从 Workspace 指定的 Preset 读取 `skill_map_file`，获取当前阶段的说明和建议 Skills。
-3. 阶段为 `pending` 时调用 `start-stage --actor agent:codex`。
-4. 使用当前可用的适用 Skill 或手动流程完成工作。
-5. 使用 `record-artifact`、`record-check` 登记摘要证据；不要保存原始敏感输出。
-6. 调用 `complete-stage --actor agent:codex`。
-7. 门禁失败时补齐真实证据，不跳过、不手工修改事件或快照。
-8. 遇到审批或阻塞立即暂停；恢复后重新读取状态。
+2. 运行 `stage-contract <current-stage> --json` 获取合并后的阶段说明、建议 Skills、结构化 `outputs`、审批契约和证据定义；需要核对源配置时再读取 Workspace 指定的 `skill_map_file` 与 `evidence_catalog_file`。不得从自然语言 `instructions` 推断证据 ID。
+3. 用户明确要求跳过当前已选阶段时，仅当阶段契约的 `stage.allow_user_skip` 为 `true` 才可在解决该阶段阻塞项后执行 `skip-stage --actor user --reason <reason>`；未开放时不得跳过。
+4. 阶段为 `pending` 时调用 `start-stage --actor agent:codex`。
+5. 使用当前可用的适用 Skill 或手动流程完成工作。
+6. 严格按当前阶段 `outputs` 使用 `record-artifact`、`record-check` 登记证据，并遵守 Evidence Catalog 的 `allowed_kinds`；不要登记未声明名称，不要保存原始敏感输出。
+7. 调用 `complete-stage --actor agent:codex`。
+8. 门禁失败时补齐真实证据，不跳过、不手工修改事件或快照。
+9. 遇到审批或阻塞立即暂停；恢复后重新读取状态。
 
 ## 仓库级循环代码审查
 
@@ -56,7 +57,7 @@ node <runtime-home>/bin/dev-harness.mjs preset-status <task-id> --workspace <wor
 2. 使用 `controller_skill` 作为循环控制器，把每个仓库的 `review_skills` 和 `max_fix_rounds` 交给它；分支确认、快照、finding 确认、修复、验证和干净复审全部遵循该控制 Skill，不在本 Skill 重复定义。
 3. 对 `review_skills` 中带 `path` 的仓库 Skill 完整读取其内容和直接引用规范；不安装到全局。Skill 存在但无法读取或规则冲突时暂停，不静默回退。
 4. 等待控制 Skill 完成其强制预检确认和循环审查。多仓库分别使用各自的审查 Skills，每一轮及最终复审保持不变。
-5. 审查完成后登记 `code_review_report` 和 `code_review=passed`，完成阶段并等待 Harness 的 `code_review` 用户审批；未批准前不得进入测试阶段。
+5. 审查完成后按当前阶段结构化 `outputs` 登记报告和检查结果，完成阶段并等待该阶段声明的用户审批；未批准前不得进入测试阶段。
 
 ## 审批与安全
 

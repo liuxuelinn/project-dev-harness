@@ -15,11 +15,16 @@ export function parseArgs(argv) {
     const key = token.slice(2)
     if (!key) throw new HarnessError('非法空选项。', 'CLI_ARGUMENT_INVALID')
     const next = argv[index + 1]
-    if (next !== undefined && !next.startsWith('--')) {
-      options[key] = next
-      index += 1
+    const value = next !== undefined && !next.startsWith('--') ? next : true
+    if (options[key] === undefined) {
+      options[key] = value
+    } else if (Array.isArray(options[key])) {
+      options[key].push(value)
     } else {
-      options[key] = true
+      options[key] = [options[key], value]
+    }
+    if (value !== true) {
+      index += 1
     }
   }
 
@@ -34,10 +39,24 @@ export function requirePositional(positional, index, label) {
 
 export function requireOption(options, key) {
   const value = options[key]
+  if (Array.isArray(value)) {
+    throw new HarnessError(`选项不可重复：--${key}`, 'CLI_ARGUMENT_INVALID')
+  }
   if (value === undefined || value === true || String(value).trim() === '') {
     throw new HarnessError(`缺少选项：--${key}`, 'CLI_OPTION_REQUIRED')
   }
   return String(value)
+}
+
+export function optionValues(options, key) {
+  const value = options[key]
+  if (value === undefined) return []
+  return Array.isArray(value) ? value : [value]
+}
+
+export function optionalOption(options, key, fallback = null) {
+  if (options[key] === undefined) return fallback
+  return requireOption(options, key)
 }
 
 export function actorOption(options, fallback = 'cli') {

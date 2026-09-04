@@ -1,12 +1,21 @@
 {
   "name": "project-dev-harness",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Project-agnostic development workflow event, state, and gate supervisor.",
   "type": "module",
   "bin": {
-    "dev-harness": "bin/dev-harness.mjs"
+    "dev-harness": "bin/dev-harness.mjs",
+    "pdh": "bin/dev-harness.mjs"
   },
+  "files": [
+    "adapters/",
+    "bin/",
+    "presets/",
+    "schemas/",
+    "src/",
+    "README.md"
+  ],
   "scripts": {
     "test": "node --test",
     "check": "npm test && node bin/dev-harness.mjs --help"

@@ -27,13 +27,14 @@ function canonicalize(value) {
   return value
 }
 
-function fingerprintPreset(manifest, stages, profiles, skillMap) {
+function fingerprintPreset(manifest, stages, profiles, skillMap, evidenceCatalog) {
   const source = JSON.stringify(canonicalize({
     id: manifest.id,
     version: manifest.version,
     stages,
     profiles,
     skill_map: skillMap,
+    evidence_catalog: evidenceCatalog,
   }))
   return `sha256:${createHash('sha256').update(source).digest('hex')}`
 }
@@ -51,12 +52,46 @@ function validateProfiles(profiles, stageIds) {
   }
 }
 
-function validateSkillMap(skillMap, stageIds) {
-  invariant(skillMap?.schema_version === 1 && skillMap.stages, 'Skill Map 配置无效。', 'CONFIG_INVALID')
+function sameIdentifiers(left, right) {
+  const sortedLeft = [...left].sort()
+  const sortedRight = [...right].sort()
+  return sortedLeft.length === sortedRight.length
+    && sortedLeft.every((value, index) => value === sortedRight[index])
+}
+
+function validateSkillMap(skillMap, stages, evidenceCatalog) {
+  const stageIds = stages.map((stage) => stage.id)
+  invariant(Object.keys(skillMap.stages).length === stageIds.length, 'Skill Map 必须为每个阶段提供且只提供一个映射。', 'CONFIG_INVALID')
   for (const [stageId, entry] of Object.entries(skillMap.stages)) {
     invariant(stageIds.includes(stageId), `Skill Map 引用了未知阶段 ${stageId}。`, 'CONFIG_INVALID')
-    invariant(typeof entry.instructions === 'string' && entry.instructions.trim(), `${stageId} 缺少 instructions。`, 'CONFIG_INVALID')
-    invariant(Array.isArray(entry.skills), `${stageId} 的 skills 必须为数组。`, 'CONFIG_INVALID')
+    const stage = stages.find((item) => item.id === stageId)
+    const requiredArtifacts = stage.required_artifacts ?? []
+    const requiredChecks = stage.required_checks ?? []
+    const requiredApprovals = stage.approvals_after ?? []
+    invariant(
+      sameIdentifiers(entry.outputs.artifacts, requiredArtifacts),
+      `${stageId} outputs.artifacts 与 required_artifacts 不一致。`,
+      'EVIDENCE_CONTRACT_MISMATCH',
+    )
+    invariant(
+      sameIdentifiers(entry.outputs.checks, requiredChecks),
+      `${stageId} outputs.checks 与 required_checks 不一致。`,
+      'EVIDENCE_CONTRACT_MISMATCH',
+    )
+    invariant(
+      sameIdentifiers(entry.approvals, requiredApprovals),
+      `${stageId} approvals 与 approvals_after 不一致。`,
+      'EVIDENCE_CONTRACT_MISMATCH',
+    )
+    for (const id of requiredArtifacts) {
+      invariant(evidenceCatalog.artifacts[id], `${stageId} 引用了未定义产物 ${id}。`, 'EVIDENCE_UNKNOWN')
+    }
+    for (const id of requiredChecks) {
+      invariant(evidenceCatalog.checks[id], `${stageId} 引用了未定义检查 ${id}。`, 'EVIDENCE_UNKNOWN')
+    }
+    for (const id of requiredApprovals) {
+      invariant(evidenceCatalog.approvals[id], `${stageId} 引用了未定义审批 ${id}。`, 'EVIDENCE_UNKNOWN')
+    }
     if (entry.review) {
       const review = entry.review
       invariant(typeof review.controller_skill === 'string' && review.controller_skill, `${stageId} 缺少 review.controller_skill。`, 'CONFIG_INVALID')
@@ -144,14 +179,17 @@ export async function loadRuntimeConfig(engine, workspace) {
   const stages = await readYaml(resolveInside(workspace.presetPath, manifest.stages_file, 'preset.stages_file'))
   const profiles = await readYaml(resolveInside(workspace.presetPath, manifest.profiles_file, 'preset.profiles_file'))
   const skillMap = await readYaml(resolveInside(workspace.presetPath, manifest.skill_map_file, 'preset.skill_map_file'))
+  const evidenceCatalog = await readYaml(resolveInside(workspace.presetPath, manifest.evidence_catalog_file, 'preset.evidence_catalog_file'))
   const products = await readYaml(workspace.productsFile)
   engine.validators.assertWorkflow(stages)
+  engine.validators.assertSkillMap(skillMap)
+  engine.validators.assertEvidenceCatalog(evidenceCatalog)
   engine.validators.assertProducts(products)
 
   const stageIds = stages.stages.map((stage) => stage.id)
   invariant(new Set(stageIds).size === stageIds.length, '阶段 ID 必须唯一。', 'CONFIG_INVALID')
   validateProfiles(profiles, stageIds)
-  validateSkillMap(skillMap, stageIds)
+  validateSkillMap(skillMap, stages.stages, evidenceCatalog)
 
   return {
     stages: stages.stages,
@@ -159,14 +197,16 @@ export async function loadRuntimeConfig(engine, workspace) {
     profiles: profiles.profiles,
     products: products.products,
     validators: engine.validators,
+    evidenceCatalog,
     toolRoot: engine.toolRoot,
     preset: {
       id: manifest.id,
       name: manifest.name,
       version: manifest.version,
-      fingerprint: fingerprintPreset(manifest, stages, profiles, skillMap),
+      fingerprint: fingerprintPreset(manifest, stages, profiles, skillMap, evidenceCatalog),
       path: workspace.presetPath,
       skillMap: skillMap.stages,
+      evidenceCatalog,
     },
   }
 }

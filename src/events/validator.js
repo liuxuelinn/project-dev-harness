@@ -31,6 +31,8 @@ export async function createValidators(toolRoot) {
   const workspace = ajv.compile(await loadSchema('workspace.schema.json'))
   const preset = ajv.compile(await loadSchema('preset.schema.json'))
   const products = ajv.compile(await loadSchema('products.schema.json'))
+  const evidenceCatalog = ajv.compile(await loadSchema('evidence-catalog.schema.json'))
+  const skillMap = ajv.compile(await loadSchema('skill-map.schema.json'))
 
   function assert(validate, value, label) {
     if (validate(value)) return
@@ -46,5 +48,7 @@ export async function createValidators(toolRoot) {
     assertWorkspace: (value) => assert(workspace, value, '工作空间配置'),
     assertPreset: (value) => assert(preset, value, 'Preset 配置'),
     assertProducts: (value) => assert(products, value, '产品配置'),
+    assertEvidenceCatalog: (value) => assert(evidenceCatalog, value, '证据目录'),
+    assertSkillMap: (value) => assert(skillMap, value, 'Skill Map'),
   }
 }
