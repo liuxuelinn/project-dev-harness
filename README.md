@@ -57,7 +57,7 @@ cd /path/to/project
 pdh setup
 ```
 
-`setup` 默认使用当前目录、内置 `senguo` Preset 和 Codex Adapter，并自动推导工作空间名称、产品名称和仓库映射，无需手工创建 `.harness`。
+`setup` 默认使用当前目录、内置 `senguo-3.2.0` Preset 和 Codex Adapter，并自动推导工作空间名称、产品名称和仓库映射，无需手工创建 `.harness`。旧 Workspace 不会自动迁移。
 
 命令会自动完成：
 
@@ -74,7 +74,7 @@ pdh setup
 pdh workspace-init \
   --workspace /path/to/project \
   --name producer-suite \
-  --preset senguo \
+  --preset senguo-3.2.0 \
   --repository mobile=./mobile \
   --repository admin=./admin \
   --repository backend=./backend \
@@ -96,7 +96,11 @@ skill-map.yaml
 evidence-catalog.yaml
 ```
 
-仓库内置 `presets/senguo`，作为森果研发流程发行配置；核心测试使用独立的中性 Preset。
+仓库内置 `presets/senguo-3.2.0` 作为新 Workspace 默认发行配置；保留 `presets/senguo`（3.1.0）供既有任务恢复，显式 `--preset senguo` 仍可选择旧版。核心测试使用独立的中性 Preset。
+
+3.2.0 将关键验收标准前移到 S2/S3，S6 分开用例设计和评审门禁，S7 分开功能、视觉和产品一致性检查。无 UI 影响时界面检查仅表示不适用判定完成，报告和 summary 必须明示依据，不伪报视觉测试通过。CLI 校验产物/检查的存在和结果，不能验证截图内容或报告真实性。
+
+升级既有 Workspace 必须先取得用户明确迁移确认，核对历史阶段的新证据缺口，再修改 Workspace 的 Preset 路径并对每个既有任务执行 `migrate-preset --actor user --note <原因>`。不能就地改共享旧 Preset，也不能将迁移成功当作历史测试已满足新要求；已完成阶段不能直接补记证据，无法合法补齐时保留旧绑定。新建 Workspace 默认值变化不改任何既有任务或审批。
 
 ### Evidence Contract
 

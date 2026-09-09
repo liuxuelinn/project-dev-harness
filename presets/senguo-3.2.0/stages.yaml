@@ -1,0 +1,48 @@
+schema_version: 2
+source:
+  name: senguo-development-flow
+  version: 3.2.0
+stages:
+  - id: P0
+    name: sg-cli 前置检查
+    required_checks: [sg_cli]
+  - id: S1
+    name: 拉分支
+    required_artifacts: [branch]
+  - id: S2
+    name: 方案与计划
+    required_artifacts: [implementation_plan, acceptance_criteria]
+    approvals_after: [plan]
+  - id: S3
+    name: 原型设计与评审
+    required_artifacts: [prototype_source, ui_reference_contract]
+    required_checks: [prototype_review]
+    approvals_after: [prototype]
+    allow_user_skip: true
+  - id: S4
+    name: 前后端代码开发
+    required_checks: [implementation]
+  - id: S5
+    name: 代码审查与修复
+    required_artifacts: [code_review_report]
+    required_checks: [code_review]
+    approvals_after: [code_review]
+  - id: S6
+    name: 测试用例
+    required_artifacts: [test_cases, test_case_review_report]
+    required_checks: [test_case_review]
+  - id: S7
+    name: 测试环境验证
+    required_artifacts: [test_report]
+    required_checks: [test_environment, visual_acceptance, product_consistency]
+  - id: S7A
+    name: 测试后代码审查与修复
+    required_artifacts: [final_code_review_report]
+    required_checks: [final_code_review, post_review_verification]
+  - id: S8
+    name: 方案文档
+    required_artifacts: [solution_document]
+  - id: S9
+    name: master MR
+    required_artifacts: [master_mr]
+    required_checks: [delivery]

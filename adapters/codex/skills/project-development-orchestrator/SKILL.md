@@ -49,7 +49,21 @@ node <runtime-home>/bin/dev-harness.mjs preset-status <task-id> --workspace <wor
 8. 门禁失败时补齐真实证据，不跳过、不手工修改事件或快照。
 9. 遇到审批或阻塞立即暂停；恢复后重新读取状态。
 
-## 仓库级循环代码审查
+## 验收标准与测试职责
+
+按当前绑定的阶段契约执行，不硬编码新的证据 ID 到旧 Preset：
+
+- S2 方案阶段先用 `test-case-design` 明确关键验收用例与来源；有 UI 时通过 `design-standard` 查实际参考页面/组件。S3 原型阶段补齐页面状态、复用决定与具体视觉/交互约定，不能只写“风格一致”。遵守方案落文档和用户审批门禁。
+- S6 使用 `test-case-design` 基于最新需求和实际改动定稿，再由 `review-test-case` 判断可执行性。核心预期或验证手段缺失时不记评审通过；生成与评审是不同职责。
+- S7 使用适用执行技能，分开功能、视觉、产品一致性结论；真实 UI 对照不能被 mock、jsdom 或全仓库测试数替代。证据绑定需求/原型/参考、用例及实际运行代码版本。
+- 无 UI 影响的后端任务应有可核实的不适用依据；缺浏览器、设备或截图属于未验证。新 Preset 中界面检查可登记“不适用判定完成”，但 summary 和报告必须明确 applicability=not_applicable、依据且没有视觉通过计数；不是伪报做过测试。
+- S7A 发生代码/需求变化时复验受影响用例；原证据只在修订和影响范围核对后复用。旧阶段不回填或改写历史通过事实。
+
+CLI 校验契约中产物和检查结果的存在，不自动验证截图内容、需求符合度或版本真实性；执行者必须审核实际证据。技能不可用时按相同要求手动执行并说明。
+
+新增 Workspace 默认使用发行的 `senguo-3.2.0`；已有 Workspace/任务保留绑定的 Preset。Workspace 路径为其全部任务共享，迁移前盘点所有绑定任务及各自已完成阶段的新证据缺口。仅用户明确同意该迁移范围、全部任务可安全处理后，才改 Workspace 路径并逐个运行 `migrate-preset`，不只迁当前任务，也不就地修改共享旧 Preset。CLI 允许迁移不等于历史结果满足新标准；无法通过合法流程补齐任一任务时保留旧 Workspace 绑定并报告。
+
+## 仓库级循环代码审查执行
 
 当前阶段的 Skill Map 包含 `review` 时：
 
@@ -70,3 +84,9 @@ node <runtime-home>/bin/dev-harness.mjs preset-status <task-id> --workspace <wor
 ## 完成
 
 完成前运行 `validate` 和 `trace`。最终报告任务、Workspace、Preset 版本、产品、画像、已完成与跳过阶段、审批、证据和剩余风险；将“已登记证据”和“已向外部系统重新验证”明确区分。
+
+<!-- skill-evolution:start -->
+## User-Learned Best Practices & Constraints
+
+本次有效经验已整合进正文及引用文档；演进依据见 `evolution.json`，此处不重复注入规则。
+<!-- skill-evolution:end -->

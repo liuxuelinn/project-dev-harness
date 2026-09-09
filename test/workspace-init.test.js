@@ -52,7 +52,8 @@ test('setup 在当前目录使用内置默认值完成零参数初始化', async
   assert.equal(await fs.realpath(result.workspace), await fs.realpath(root))
   assert.equal(result.adapter, 'codex')
   assert.equal(result.preset.id, 'senguo')
-  assert.equal(workspace.preset.path, path.join(TOOL_ROOT, 'presets', 'senguo'))
+  assert.equal(result.preset.version, '3.2.0')
+  assert.equal(workspace.preset.path, path.join(TOOL_ROOT, 'presets', 'senguo-3.2.0'))
   assert.equal(packageJson.bin.pdh, 'bin/dev-harness.mjs')
 })
 

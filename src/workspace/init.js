@@ -140,7 +140,7 @@ export async function workspaceInitCommand(context, _positional, options) {
   invariant(workspaceName.trim(), '工作空间名称不能为空。', 'WORKSPACE_INIT_INVALID')
   const adapter = optionalOption(options, 'adapter', 'codex')
   identifier(adapter, 'Adapter ID')
-  const presetRequest = optionalOption(options, 'preset', 'senguo')
+  const presetRequest = optionalOption(options, 'preset', 'senguo-3.2.0')
   const preset = await resolvePreset(context.toolRoot, context.cwd, presetRequest, context.validators)
 
   const repositorySpecs = optionValues(options, 'repository')
