@@ -85,6 +85,9 @@ function validateSkillMap(skillMap, stages, evidenceCatalog) {
     )
     for (const id of requiredArtifacts) {
       invariant(evidenceCatalog.artifacts[id], `${stageId} 引用了未定义产物 ${id}。`, 'EVIDENCE_UNKNOWN')
+      for (const prerequisite of evidenceCatalog.artifacts[id].requires_artifacts ?? []) {
+        invariant(prerequisite !== id && requiredArtifacts.includes(prerequisite), `${id} 的前置产物 ${prerequisite} 不属于同一阶段。`, 'CONFIG_INVALID')
+      }
     }
     for (const id of requiredChecks) {
       invariant(evidenceCatalog.checks[id], `${stageId} 引用了未定义检查 ${id}。`, 'EVIDENCE_UNKNOWN')
@@ -134,6 +137,7 @@ export async function loadWorkspaceConfig(root, validators) {
 
   const runtimeHome = path.resolve(root, config.runtime.home)
   const presetPath = path.resolve(root, config.preset.path)
+  const newTaskPresetPath = config.new_task_preset ? path.resolve(root, config.new_task_preset.path) : null
   const productsFile = resolveInside(root, config.products_file, 'products_file')
   const taskStore = resolveInside(root, config.task_store, 'task_store')
   const documentStore = resolveInside(root, config.document_store, 'document_store')
@@ -148,7 +152,6 @@ export async function loadWorkspaceConfig(root, validators) {
 
   await Promise.all([
     fs.access(runtimeHome),
-    fs.access(path.join(presetPath, 'preset.yaml')),
     fs.access(productsFile),
     ...Object.values(repositories).map((repository) => fs.access(repository)),
   ])
@@ -159,6 +162,7 @@ export async function loadWorkspaceConfig(root, validators) {
     file,
     runtimeHome,
     presetPath,
+    newTaskPresetPath,
     productsFile,
     taskStore,
     documentStore,

@@ -10,8 +10,10 @@ import {
   assertCanCompleteStage,
   assertCanCompleteTask,
   assertCanRecordEvidence,
+  assertCanRecordRecovery,
   assertCanRequireApproval,
   assertCanSkipStage,
+  assertCanUnskipStage,
   assertCanStartStage,
   assertCanUnblock,
   assertEvidenceCurrent,
@@ -29,6 +31,14 @@ import {
 import { assertTaskId, resolveInside, safeDocumentDirectoryName, taskPaths } from '../workspace/paths.js'
 import { actorOption, requireOption, requirePositional } from './args.js'
 import { resolveReviewConfiguration } from '../workflow/review.js'
+import {
+  assertArtifactFiles,
+  assertCompletedArtifactFiles,
+  assertGrantedApprovalContentCurrent,
+  assertRequiredApprovalContentCurrent,
+  approvalContentArtifacts,
+  createApprovalContentConfirmation,
+} from '../workflow/artifact-files.js'
 
 async function mutateBoundTask(context, taskId, buildEvents) {
   return mutateTask(context.workspace, taskId, context.config.validators, (state, events) => {
@@ -108,6 +118,7 @@ export async function initCommand(context, positional, options) {
         name: context.config.preset.name,
         version: context.config.preset.version,
         fingerprint: context.config.preset.fingerprint,
+        path: context.config.preset.path,
       },
     }),
     createEvent({
@@ -154,8 +165,10 @@ export async function statusCommand(context, positional) {
 export async function startStageCommand(context, positional, options) {
   const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
   const stage = requirePositional(positional, 1, 'stage')
-  return (await mutateBoundTask(context, taskId, (state) => {
+  return (await mutateBoundTask(context, taskId, async (state) => {
     assertCanStartStage(context.config, state, stage)
+    await assertCompletedArtifactFiles(context.config, context.workspace, state)
+    await assertRequiredApprovalContentCurrent(context.config, context.workspace, state, stage)
     return [createEvent({ taskId, actor: actorOption(options), type: 'stage.started', payload: { stage } })]
   })).state
 }
@@ -163,8 +176,10 @@ export async function startStageCommand(context, positional, options) {
 export async function completeStageCommand(context, positional, options) {
   const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
   const stage = requirePositional(positional, 1, 'stage')
-  return (await mutateBoundTask(context, taskId, (state, events) => {
+  return (await mutateBoundTask(context, taskId, async (state, events) => {
     assertCanCompleteStage(context.config, state, stage)
+    await assertArtifactFiles(context.config, context.workspace, state, [stage])
+    await assertRequiredApprovalContentCurrent(context.config, context.workspace, state, stage)
     const actor = actorOption(options)
     const completion = createEvent({ taskId, actor, type: 'stage.completed', payload: { stage } })
     const definition = context.config.stages.find((item) => item.id === stage)
@@ -196,13 +211,60 @@ export async function skipStageCommand(context, positional, options) {
   const stage = requirePositional(positional, 1, 'stage')
   const reason = requireOption(options, 'reason')
   const actor = actorOption(options)
+  const autoSkipPrototype = options['auto-skip'] === true
+  const assessment = options.assessment ? String(options.assessment) : null
+  if (autoSkipPrototype) {
+    invariant(actor === 'agent:codex', '自动跳过原型阶段必须使用 --actor agent:codex。', 'STAGE_AUTO_SKIP_ACTOR_REQUIRED')
+    invariant(stage === 'S3', '自动跳过规则只适用于原型阶段 S3。', 'STAGE_AUTO_SKIP_STAGE_INVALID')
+    invariant(['no-ui-change', 'simple-existing-layout'].includes(assessment),
+      '自动跳过原型阶段必须使用 --assessment no-ui-change 或 simple-existing-layout。',
+      'STAGE_AUTO_SKIP_ASSESSMENT_REQUIRED')
+  } else {
+    invariant(actor === 'user', '跳过阶段必须由用户明确确认，并传入 --actor user。', 'STAGE_SKIP_ACTOR_REQUIRED')
+    invariant(options['confirm-skip'] === true, '跳过阶段必须显式传入 --confirm-skip。', 'STAGE_SKIP_CONFIRMATION_REQUIRED')
+  }
   return (await mutateBoundTask(context, taskId, (state) => {
-    assertCanSkipStage(context.config, state, stage, actor)
+    assertCanSkipStage(context.config, state, stage, actor, { autoSkipPrototype })
     return [createEvent({
       taskId,
       actor,
       type: 'stage.skipped',
-      payload: { stage, reason, runtime_skip: Boolean(state.stages[stage]?.selected) },
+      payload: {
+        stage,
+        reason,
+        runtime_skip: Boolean(state.stages[stage]?.selected),
+        ...(state.stages[stage]?.selected && autoSkipPrototype
+          ? { auto_skip: true, assessment }
+          : state.stages[stage]?.selected
+            ? { user_confirmed: true, confirmation_source: 'user' }
+            : {}),
+      },
+    })]
+  })).state
+}
+
+export async function unskipStageCommand(context, positional, options) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const stage = requirePositional(positional, 1, 'stage')
+  const reason = requireOption(options, 'reason')
+  const actor = actorOption(options)
+  invariant(actor === 'user', '撤销跳过必须由用户明确确认，并传入 --actor user。', 'STAGE_UNSKIP_ACTOR_REQUIRED')
+  invariant(options['confirm-skip'] === true, '撤销跳过必须显式传入 --confirm-skip。', 'STAGE_UNSKIP_CONFIRMATION_REQUIRED')
+  return (await mutateBoundTask(context, taskId, (state) => {
+    const revokeCompletedStages = assertCanUnskipStage(context.config, state, stage, actor, {
+      confirmRevokeCompleted: options['confirm-revoke-completed'] === true,
+    })
+    return [createEvent({
+      taskId,
+      actor,
+      type: 'stage.unskipped',
+      payload: {
+        stage,
+        reason,
+        user_confirmed: true,
+        confirmation_source: 'user',
+        revoke_completed_stages: revokeCompletedStages,
+      },
     })]
   })).state
 }
@@ -212,10 +274,35 @@ export async function blockCommand(context, positional, options) {
   const stage = requirePositional(positional, 1, 'stage')
   const reason = requireOption(options, 'reason')
   const result = await mutateBoundTask(context, taskId, (state) => {
-    assertCanBlockStage(state, stage)
-    return [createEvent({ taskId, actor: actorOption(options), type: 'stage.blocked', payload: { stage, reason } })]
+    const recovery = assertCanBlockStage(state, stage)
+    return [createEvent({
+      taskId,
+      actor: actorOption(options),
+      type: 'stage.blocked',
+      payload: { stage, reason, recovery_attempt_id: recovery.id },
+    })]
   })
   return result.state
+}
+
+export async function recordRecoveryCommand(context, positional, options) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const stage = requirePositional(positional, 1, 'stage')
+  const result = requireOption(options, 'result')
+  const action = requireOption(options, 'action')
+  const summary = requireOption(options, 'summary')
+  const stageDefinition = context.config.stages.find((item) => item.id === stage)
+  invariant(stageDefinition, `未知阶段：${stage}`, 'STAGE_UNKNOWN')
+  invariant(['passed', 'failed'].includes(result), '--result 只支持 passed 或 failed。', 'RECOVERY_RESULT_INVALID')
+  return (await mutateBoundTask(context, taskId, (state) => {
+    assertCanRecordRecovery(state, stage)
+    return [createEvent({
+      taskId,
+      actor: actorOption(options),
+      type: 'stage.recovery_attempted',
+      payload: { stage, result, action, summary },
+    })]
+  })).state
 }
 
 export async function unblockCommand(context, positional, options) {
@@ -255,15 +342,32 @@ export async function approveCommand(context, positional, options) {
   const approval = context.config.evidenceCatalog.approvals[name]
   invariant(approval, `审批项 ${name} 未在 Evidence Catalog 中定义。`, 'APPROVAL_UNKNOWN')
   invariant(actor === approval.actor, `审批 ${name} 必须显式使用 --actor ${approval.actor}。`, 'APPROVAL_ACTOR_REQUIRED')
+  const contentArtifacts = approvalContentArtifacts(context.config, name)
+  if (contentArtifacts.length > 0) {
+    invariant(options['confirm-content'] === true,
+      `${name} 必须在完整展示并确认需求说明和实现方案后，显式传入 --confirm-content。`,
+      'APPROVAL_CONTENT_CONFIRMATION_REQUIRED')
+  }
   return (await mutateBoundTask(context, taskId, (state) => {
     assertCanApprove(context.config, state, name)
-    return [createEvent({
-      taskId,
-      actor,
-      type: 'approval.granted',
-      payload: { name, note: options.note ? String(options.note) : null },
-    })]
+    return createApprovalEvent(context, taskId, state, name, actor, options, contentArtifacts)
   })).state
+}
+
+async function createApprovalEvent(context, taskId, state, name, actor, options, contentArtifacts) {
+  const contentConfirmation = contentArtifacts.length > 0
+    ? await createApprovalContentConfirmation(context.config, context.workspace, state, name)
+    : null
+  return [createEvent({
+    taskId,
+    actor,
+    type: 'approval.granted',
+    payload: {
+      name,
+      note: options.note ? String(options.note) : null,
+      ...(contentConfirmation ? { content_confirmation: contentConfirmation } : {}),
+    },
+  })]
 }
 
 export async function recordArtifactCommand(context, positional, options) {
@@ -283,8 +387,15 @@ export async function recordArtifactCommand(context, positional, options) {
   invariant(artifact, `产物 ${type} 未在 Evidence Catalog 中定义。`, 'EVIDENCE_UNKNOWN')
   invariant(artifact.allowed_kinds.includes(kind), `产物 ${type} 不支持 ${kind}，允许：${artifact.allowed_kinds.join(', ')}。`, 'ARTIFACT_KIND_FORBIDDEN')
   const value = await ensureArtifactValue(context.workspace, kind, rawValue)
-  return (await mutateBoundTask(context, taskId, (state) => {
+  return (await mutateBoundTask(context, taskId, async (state) => {
     assertCanRecordEvidence(context.config, state, stage)
+    const prerequisites = artifact.requires_artifacts ?? []
+    for (const prerequisite of prerequisites) {
+      invariant(state.artifacts.some((item) => item.stage === stage
+        && item.type === prerequisite
+        && item.invalidated !== true), `登记 ${type} 前必须先生成并登记 ${prerequisite}。`, 'ARTIFACT_PREREQUISITE_REQUIRED')
+    }
+    if (prerequisites.length) await assertArtifactFiles(context.config, context.workspace, state, [stage], prerequisites)
     return [createEvent({
       taskId,
       actor: actorOption(options),
@@ -327,6 +438,8 @@ export async function validateCommand(context, positional) {
   invariant(loaded.projectionMatches, 'task.yaml 与 events.jsonl 不一致，请执行 rebuild。', 'PROJECTION_MISMATCH')
   assertPresetCurrent(context.config, loaded.state)
   assertEvidenceCurrent(context.config, loaded.state)
+  await assertCompletedArtifactFiles(context.config, context.workspace, loaded.state)
+  await assertGrantedApprovalContentCurrent(context.config, context.workspace, loaded.state)
   return {
     task_id: taskId,
     valid: true,
@@ -369,7 +482,9 @@ export async function stageContractCommand(context, positional) {
     stage: {
       id: stage.id,
       name: stage.name,
-      allow_user_skip: stage.allow_user_skip === true,
+      // Every selected stage may be skipped after an explicit --actor user
+      // confirmation. The field remains in the contract for compatibility.
+      allow_user_skip: true,
     },
     instructions: mapping.instructions,
     skills: mapping.skills,
@@ -377,7 +492,13 @@ export async function stageContractCommand(context, positional) {
       artifacts: mapping.outputs.artifacts.map((id) => ({ id, ...context.config.evidenceCatalog.artifacts[id] })),
       checks: mapping.outputs.checks.map((id) => ({ id, ...context.config.evidenceCatalog.checks[id] })),
     },
-    approvals: mapping.approvals.map((id) => ({ id, ...context.config.evidenceCatalog.approvals[id] })),
+    approvals: mapping.approvals.map((id) => ({
+      id,
+      ...context.config.evidenceCatalog.approvals[id],
+      ...(approvalContentArtifacts(context.config, id).length > 0
+        ? { requires_full_content_confirmation: true }
+        : {}),
+    })),
     review: mapping.review ?? null,
   }
 }
@@ -406,6 +527,7 @@ export async function bindPresetCommand(context, positional, options) {
         name: context.config.preset.name,
         version: context.config.preset.version,
         fingerprint: context.config.preset.fingerprint,
+        path: context.config.preset.path,
         note: options.note ? String(options.note) : null,
       },
     })]
@@ -417,10 +539,11 @@ export async function migratePresetCommand(context, positional, options) {
   const actor = actorOption(options)
   const note = requireOption(options, 'note')
   invariant(actor === 'user', 'Preset 迁移必须显式使用 --actor user。', 'PRESET_ACTOR_REQUIRED')
-  return (await mutateTask(context.workspace, taskId, context.config.validators, (state) => {
+  return (await mutateTask(context.workspace, taskId, context.config.validators, async (state) => {
     invariant(state.preset !== null, '任务尚未绑定 Preset，请先使用 bind-preset。', 'PRESET_NOT_BOUND')
     invariant(!presetMatches(context.config, state), '任务已经使用当前 Preset，无需迁移。', 'PRESET_ALREADY_CURRENT')
     assertEvidenceCurrent(context.config, state)
+    await assertCompletedArtifactFiles(context.config, context.workspace, state)
     return [createEvent({
       taskId,
       actor,
@@ -430,6 +553,7 @@ export async function migratePresetCommand(context, positional, options) {
         name: context.config.preset.name,
         version: context.config.preset.version,
         fingerprint: context.config.preset.fingerprint,
+        path: context.config.preset.path,
         note,
       },
     })]
@@ -456,7 +580,7 @@ export async function traceCommand(context, positional) {
 
 function summarizeEvent(event) {
   const payload = event.payload
-  if (payload.stage) return `${payload.stage}${payload.reason ? `：${payload.reason}` : ''}`
+  if (payload.stage) return `${payload.stage}${payload.reason ? `：${payload.reason}` : payload.summary ? `：${payload.summary}` : ''}`
   if (event.type.startsWith('preset.')) return `${payload.id}@${payload.version}`
   if (payload.name) return payload.name
   if (payload.type) return `${payload.type}=${payload.value}`

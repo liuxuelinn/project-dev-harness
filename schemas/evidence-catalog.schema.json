@@ -40,6 +40,20 @@
           "properties": {
             "name": { "type": "string", "minLength": 1 },
             "description": { "type": "string", "minLength": 1 },
+            "file_validation": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["filename"],
+              "properties": {
+                "filename": { "type": "string", "minLength": 1, "pattern": "^[^/\\\\]+\\.md$" }
+              }
+            },
+            "requires_artifacts": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" }
+            },
             "allowed_kinds": {
               "type": "array",
               "minItems": 1,

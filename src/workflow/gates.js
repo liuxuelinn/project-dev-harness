@@ -9,11 +9,13 @@ function stageConfig(config, stageId) {
 function latestCheck(state, stageId, name) {
   return [...state.checks]
     .reverse()
-    .find((check) => check.stage === stageId && check.name === name)
+    .find((check) => check.stage === stageId && check.name === name && check.invalidated !== true)
 }
 
 function hasArtifact(state, stageId, type) {
-  return state.artifacts.some((artifact) => artifact.stage === stageId && artifact.type === type)
+  return state.artifacts.some((artifact) => artifact.stage === stageId
+    && artifact.type === type
+    && artifact.invalidated !== true)
 }
 
 function openBlockers(state) {
@@ -22,6 +24,15 @@ function openBlockers(state) {
 
 function pendingApprovals(state) {
   return Object.entries(state.approvals).filter(([, approval]) => approval.status === 'pending')
+}
+
+function pendingApprovalsForStage(state, stageId) {
+  const stageIndex = state.selected_stages.indexOf(stageId)
+  return pendingApprovals(state).filter(([, approval]) => {
+    if (!approval.scope) return true
+    const approvalIndex = state.selected_stages.indexOf(approval.scope)
+    return approvalIndex < 0 || approvalIndex <= stageIndex
+  })
 }
 
 export function presetMatches(config, state) {
@@ -78,8 +89,9 @@ function requiredApprovalsBefore(config, state, stageId) {
   const earlier = state.selected_stages.slice(0, currentIndex)
   return earlier
     .filter((id) => {
-      const stage = stageConfig(config, id)
-      return state.stages[id]?.status !== 'skipped' || stage.allow_user_skip !== true
+      // Runtime skips are explicit user decisions for any selected stage.
+      // A skipped stage therefore cannot leave its post-stage approval pending.
+      return state.stages[id]?.status !== 'skipped'
     })
     .flatMap((id) => stageConfig(config, id).approvals_after ?? [])
 }
@@ -91,7 +103,7 @@ export function assertCanStartStage(config, state, stageId) {
   invariant(stage?.selected, `${stageId} 不属于当前任务画像。`, 'STAGE_NOT_SELECTED')
   invariant(stage.status === 'pending', `${stageId} 当前状态为 ${stage.status}，不能开始。`, 'STAGE_STATUS_INVALID')
   invariant(openBlockers(state).length === 0, '任务仍有未解决阻塞项。', 'TASK_BLOCKED')
-  const pending = pendingApprovals(state)
+  const pending = pendingApprovalsForStage(state, stageId)
   invariant(pending.length === 0, `仍有待审批项：${pending.map(([name]) => name).join(', ')}`, 'APPROVAL_PENDING')
   for (const name of requiredApprovalsBefore(config, state, stageId)) {
     invariant(state.approvals[name]?.status === 'granted', `进入 ${stageId} 前必须获得 ${name} 审批。`, 'APPROVAL_REQUIRED')
@@ -103,7 +115,7 @@ export function assertCanCompleteStage(config, state, stageId) {
   const stage = state.stages[stageId]
   invariant(stage?.status === 'in_progress', `${stageId} 必须先开始才能完成。`, 'STAGE_STATUS_INVALID')
   invariant(openBlockers(state).length === 0, '任务仍有未解决阻塞项。', 'TASK_BLOCKED')
-  const pending = pendingApprovals(state)
+  const pending = pendingApprovalsForStage(state, stageId)
   invariant(pending.length === 0, `仍有待审批项：${pending.map(([name]) => name).join(', ')}`, 'APPROVAL_PENDING')
 
   const definition = stageConfig(config, stageId)
@@ -116,7 +128,7 @@ export function assertCanCompleteStage(config, state, stageId) {
   }
 }
 
-export function assertCanSkipStage(config, state, stageId, actor) {
+export function assertCanSkipStage(config, state, stageId, actor, options = {}) {
   const stage = state.stages[stageId]
   invariant(stage, `未知阶段：${stageId}`, 'STAGE_UNKNOWN')
   if (!stage.selected) {
@@ -124,9 +136,12 @@ export function assertCanSkipStage(config, state, stageId, actor) {
     return
   }
 
-  const definition = stageConfig(config, stageId)
-  invariant(definition.allow_user_skip === true, `${stageId} 未开放用户跳过。`, 'STAGE_SKIP_FORBIDDEN')
-  invariant(actor === 'user', `${stageId} 只能在用户明确确认后使用 --actor user 跳过。`, 'STAGE_SKIP_ACTOR_REQUIRED')
+  const autoSkipPrototype = options.autoSkipPrototype === true
+    && actor === 'agent:codex'
+    && stageId === 'S3'
+  invariant(actor === 'user' || autoSkipPrototype,
+    `${stageId} 只能由用户明确确认，或按原型评估规则由 agent:codex 自动跳过。`,
+    'STAGE_SKIP_ACTOR_REQUIRED')
   invariant(state.status === 'active', `任务状态 ${state.status} 不能跳过阶段。`, 'TASK_NOT_ACTIVE')
   invariant(state.current_stage === stageId, `当前应执行 ${state.current_stage ?? '无'}，不能跳过 ${stageId}。`, 'STAGE_OUT_OF_ORDER')
   invariant(
@@ -135,14 +150,48 @@ export function assertCanSkipStage(config, state, stageId, actor) {
     'STAGE_STATUS_INVALID',
   )
   invariant(openBlockers(state).length === 0, '任务仍有未解决阻塞项。', 'TASK_BLOCKED')
-  const pending = pendingApprovals(state)
+  const pending = pendingApprovalsForStage(state, stageId)
   invariant(pending.length === 0, `仍有待审批项：${pending.map(([name]) => name).join(', ')}`, 'APPROVAL_PENDING')
+}
+
+export function assertCanUnskipStage(config, state, stageId, actor, options = {}) {
+  stageConfig(config, stageId)
+  invariant(actor === 'user', `${stageId} 只能在用户明确确认后撤销跳过。`, 'STAGE_UNSKIP_ACTOR_REQUIRED')
+  invariant(state.status === 'active', `任务状态 ${state.status} 不能撤销阶段跳过。`, 'TASK_NOT_ACTIVE')
+  const stage = state.stages[stageId]
+  invariant(stage?.selected, `${stageId} 不属于当前任务画像。`, 'STAGE_NOT_SELECTED')
+  invariant(stage.status === 'skipped', `${stageId} 当前状态为 ${stage.status}，不能撤销跳过。`, 'STAGE_STATUS_INVALID')
+
+  const stageIndex = state.selected_stages.indexOf(stageId)
+  const completedAfter = state.selected_stages
+    .slice(stageIndex + 1)
+    .filter((id) => state.stages[id]?.status === 'completed')
+  invariant(
+    completedAfter.length === 0 || options.confirmRevokeCompleted === true,
+    `${stageId} 之后已有已完成阶段，必须显式确认撤销这些阶段：${completedAfter.join(', ')}。`,
+    'STAGE_COMPLETED_REVOCATION_REQUIRED',
+  )
+  return completedAfter
 }
 
 export function assertCanBlockStage(state, stageId) {
   invariant(state.current_stage === stageId, `只能阻塞当前阶段 ${state.current_stage ?? '无'}。`, 'STAGE_OUT_OF_ORDER')
   const status = state.stages[stageId]?.status
   invariant(status === 'pending' || status === 'in_progress', `${stageId} 当前状态不能阻塞。`, 'STAGE_STATUS_INVALID')
+  const latestRecovery = [...(state.recovery_attempts ?? [])]
+    .reverse()
+    .find((attempt) => attempt.stage === stageId)
+  invariant(latestRecovery?.result === 'failed' && !latestRecovery.consumed_at,
+    `${stageId} 阻塞前必须先记录一次尚未使用的失败恢复尝试。`,
+    'RECOVERY_ATTEMPT_REQUIRED')
+  return latestRecovery
+}
+
+export function assertCanRecordRecovery(state, stageId) {
+  invariant(state.status === 'active', `任务状态 ${state.status} 不能记录恢复尝试。`, 'TASK_NOT_ACTIVE')
+  invariant(state.current_stage === stageId, `只能为当前阶段 ${state.current_stage ?? '无'} 记录恢复尝试。`, 'STAGE_OUT_OF_ORDER')
+  const status = state.stages[stageId]?.status
+  invariant(status === 'pending' || status === 'in_progress', `${stageId} 当前状态不能记录恢复尝试。`, 'STAGE_STATUS_INVALID')
 }
 
 export function assertCanUnblock(state, blockerId) {

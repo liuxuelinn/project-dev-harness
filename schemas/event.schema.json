@@ -18,6 +18,8 @@
         "stage.started",
         "stage.completed",
         "stage.skipped",
+        "stage.unskipped",
+        "stage.recovery_attempted",
         "stage.blocked",
         "stage.unblocked",
         "approval.required",

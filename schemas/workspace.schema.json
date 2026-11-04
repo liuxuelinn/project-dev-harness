@@ -30,6 +30,14 @@
         "path": { "type": "string", "minLength": 1 }
       }
     },
+    "new_task_preset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 }
+      }
+    },
     "products_file": { "type": "string", "minLength": 1 },
     "task_store": { "type": "string", "minLength": 1 },
     "document_store": { "type": "string", "minLength": 1 },

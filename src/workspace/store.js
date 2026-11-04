@@ -67,12 +67,20 @@ export async function loadTask(workspace, taskId, validators) {
   } catch (error) {
     if (error.code !== 'ENOENT') throw new HarnessError(`无法读取 task.yaml：${error.message}`, 'STATE_INVALID')
   }
+  const comparableStored = stored === null ? null : { ...stored }
+  if (comparableStored !== null) {
+    // Derived projection fields were added after the first event format. Keep
+    // legacy task.yaml files readable until the next successful write/rebuild.
+    for (const field of ['task_status', 'recovery_attempts']) {
+      if (!Object.prototype.hasOwnProperty.call(comparableStored, field)) comparableStored[field] = projected[field]
+    }
+  }
   return {
     paths,
     events,
     state: projected,
     stored,
-    projectionMatches: stored !== null && isDeepStrictEqual(stored, projected),
+    projectionMatches: comparableStored !== null && isDeepStrictEqual(comparableStored, projected),
   }
 }
 

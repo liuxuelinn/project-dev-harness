@@ -58,11 +58,11 @@ ${repositorySettingsYaml}
   return root
 }
 
-export async function runCli(root, args, { expectFailure = false } = {}) {
+export async function runCli(root, args, { expectFailure = false, env = {} } = {}) {
   try {
     const result = await execFileAsync(process.execPath, [CLI, ...args], {
       cwd: root,
-      env: process.env,
+      env: { ...process.env, CODEX_HOME: path.join(root, '.test-codex-home'), ...env },
       maxBuffer: 1024 * 1024,
     })
     if (expectFailure) throw new Error(`命令本应失败但成功：${args.join(' ')}`)

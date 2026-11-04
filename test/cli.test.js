@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import YAML from 'yaml'
 import { TOOL_ROOT, cleanupWorkspace, createWorkspace, runCli } from '../test-support/helpers.js'
 import { createEngineContext, loadRuntimeConfig, loadWorkspaceConfig } from '../src/workflow/config.js'
 
@@ -18,9 +19,27 @@ test('通用 CLI 使用 Workspace 产品和自定义 Preset', async (t) => {
   ])
   const status = JSON.parse((await runCli(root, ['status', 'DOC-1', '--json'])).stdout)
   assert.equal(status.current_stage, 'CHECK')
+  assert.equal(status.task_status, 'executing')
   assert.equal(status.stages.BUILD.status, 'skipped')
   assert.equal(status.preset.id, 'basic')
   assert.equal(status.preset_valid, true)
+})
+
+test('旧任务投影缺少派生状态字段时仍可读取和校验', async (t) => {
+  const root = await createWorkspace()
+  t.after(() => cleanupWorkspace(root))
+  await runCli(root, [
+    'init', 'LEGACY-STATUS', '--name', 'Legacy status', '--product', 'web-app', '--profile', 'docs-only',
+  ])
+  const stateFile = path.join(root, '.harness', 'tasks', 'LEGACY-STATUS', 'task.yaml')
+  const stored = YAML.parse(await fs.readFile(stateFile, 'utf8'))
+  delete stored.task_status
+  delete stored.recovery_attempts
+  await fs.writeFile(stateFile, `# legacy projection\n${YAML.stringify(stored)}`)
+  const status = JSON.parse((await runCli(root, ['status', 'LEGACY-STATUS', '--json'])).stdout)
+  assert.equal(status.task_status, 'executing')
+  assert.equal(status.projection_valid, true)
+  assert.equal((await runCli(root, ['validate', 'LEGACY-STATUS'])).code, 0)
 })
 
 test('CLI 执行中性阶段门禁、审批与快照重建', async (t) => {
@@ -50,6 +69,8 @@ test('CLI 执行中性阶段门禁、审批与快照重建', async (t) => {
     path.relative(root, planFile), '--stage', 'PLAN', '--kind', 'path',
   ])
   await runCli(root, ['complete-stage', 'FULL-1', 'PLAN'])
+  const awaitingApproval = JSON.parse((await runCli(root, ['status', 'FULL-1', '--json'])).stdout)
+  assert.equal(awaitingApproval.task_status, 'awaiting_user_confirmation')
 
   const noApproval = await runCli(root, ['start-stage', 'FULL-1', 'BUILD'], { expectFailure: true })
   assert.match(noApproval.stderr, /APPROVAL_PENDING/)
@@ -93,13 +114,29 @@ test('阻塞项阻止阶段推进，解除后恢复原状态', async (t) => {
   t.after(() => cleanupWorkspace(root))
   await runCli(root, ['init', 'BLOCK-1', '--name', 'Blocked flow', '--product', 'api-service', '--profile', 'standard'])
   await runCli(root, ['start-stage', 'BLOCK-1', 'CHECK'])
+  const withoutRecovery = await runCli(root, ['block', 'BLOCK-1', 'CHECK', '--reason', 'Waiting for environment'], { expectFailure: true })
+  assert.match(withoutRecovery.stderr, /RECOVERY_ATTEMPT_REQUIRED/)
+  await runCli(root, [
+    'record-recovery', 'BLOCK-1', 'CHECK', '--result', 'passed',
+    '--action', '检查环境', '--summary', '环境检查暂时通过但尚未完成阻塞处理',
+  ])
+  const afterPassedRecovery = await runCli(root, ['block', 'BLOCK-1', 'CHECK', '--reason', 'Waiting for environment'], { expectFailure: true })
+  assert.match(afterPassedRecovery.stderr, /RECOVERY_ATTEMPT_REQUIRED/)
+  await runCli(root, [
+    'record-recovery', 'BLOCK-1', 'CHECK', '--result', 'failed',
+    '--action', '准备测试环境', '--summary', '环境仍不可用',
+  ])
   await runCli(root, ['block', 'BLOCK-1', 'CHECK', '--reason', 'Waiting for environment'])
   const status = JSON.parse((await runCli(root, ['status', 'BLOCK-1', '--json'])).stdout)
   const blocker = status.blockers.find((item) => item.status === 'open')
   assert.equal(status.stages.CHECK.status, 'blocked')
+  assert.equal(status.task_status, 'awaiting_user_confirmation')
   await runCli(root, ['unblock', 'BLOCK-1', blocker.id, '--note', 'Environment restored'])
   const resumed = JSON.parse((await runCli(root, ['status', 'BLOCK-1', '--json'])).stdout)
   assert.equal(resumed.stages.CHECK.status, 'in_progress')
+  assert.equal(resumed.task_status, 'executing')
+  const reusedRecovery = await runCli(root, ['block', 'BLOCK-1', 'CHECK', '--reason', 'Waiting again'], { expectFailure: true })
+  assert.match(reusedRecovery.stderr, /RECOVERY_ATTEMPT_REQUIRED/)
 })
 
 test('森果 Preset 作为独立发行配置加载', async (t) => {

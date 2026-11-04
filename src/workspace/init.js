@@ -4,6 +4,7 @@ import YAML from 'yaml'
 import { HarnessError, invariant } from '../errors.js'
 import { optionValues, optionalOption } from '../cli/args.js'
 import { resolveInside } from './paths.js'
+import { ensureGlobalHooks } from '../hooks/install.js'
 
 const IDENTIFIER = /^[a-z0-9][a-z0-9._-]*$/
 const AGENTS_START = '<!-- project-dev-harness:start -->'
@@ -140,7 +141,8 @@ export async function workspaceInitCommand(context, _positional, options) {
   invariant(workspaceName.trim(), '工作空间名称不能为空。', 'WORKSPACE_INIT_INVALID')
   const adapter = optionalOption(options, 'adapter', 'codex')
   identifier(adapter, 'Adapter ID')
-  const presetRequest = optionalOption(options, 'preset', 'senguo-3.2.0')
+  invariant(!options.hooks || adapter === 'codex', '--hooks 当前仅支持 codex。', 'HOOK_ADAPTER_UNSUPPORTED')
+  const presetRequest = optionalOption(options, 'preset', 'senguo-3.3.0')
   const preset = await resolvePreset(context.toolRoot, context.cwd, presetRequest, context.validators)
 
   const repositorySpecs = optionValues(options, 'repository')
@@ -212,5 +214,8 @@ export async function workspaceInitCommand(context, _positional, options) {
     skill_link_state: skill.state,
     agents_file: agents.file,
     agents_file_state: agents.state,
+    hooks: adapter === 'codex'
+      ? await ensureGlobalHooks({ toolRoot: context.toolRoot, codexHome: context.codexHome })
+      : { scope: 'global', state: 'skipped', changed: false, reason: '当前 Adapter 不是 codex。' },
   }
 }

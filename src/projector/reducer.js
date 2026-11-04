@@ -13,6 +13,7 @@ function initialState(taskId) {
     profile: null,
     profile_name: null,
     status: 'new',
+    task_status: 'executing',
     current_stage: null,
     stage_order: [],
     selected_stages: [],
@@ -21,6 +22,7 @@ function initialState(taskId) {
     artifacts: [],
     checks: [],
     blockers: [],
+    recovery_attempts: [],
     document_dir: null,
     created_at: null,
     updated_at: null,
@@ -46,6 +48,16 @@ function updateCurrentStage(state) {
   }) ?? null
 }
 
+function updateTaskStatus(state) {
+  if (state.status === 'completed') {
+    state.task_status = 'completed'
+    return
+  }
+  const awaitingUser = Object.values(state.approvals).some((approval) => approval.status === 'pending')
+    || state.blockers.some((blocker) => blocker.status === 'open')
+  state.task_status = awaitingUser ? 'awaiting_user_confirmation' : 'executing'
+}
+
 function applyEvent(state, event) {
   const payload = event.payload
   switch (event.type) {
@@ -68,6 +80,7 @@ function applyEvent(state, event) {
         name: payload.name,
         version: payload.version,
         fingerprint: payload.fingerprint,
+        ...(payload.path ? { path: payload.path } : {}),
         bound_at: event.occurred_at,
       }
       break
@@ -82,6 +95,7 @@ function applyEvent(state, event) {
           name: payload.name,
           version: payload.version,
           fingerprint: payload.fingerprint,
+          ...(payload.path ? { path: payload.path } : {}),
         },
         note: payload.note,
         migrated_at: event.occurred_at,
@@ -92,6 +106,7 @@ function applyEvent(state, event) {
         name: payload.name,
         version: payload.version,
         fingerprint: payload.fingerprint,
+        ...(payload.path ? { path: payload.path } : {}),
         bound_at: event.occurred_at,
       }
       break
@@ -142,7 +157,17 @@ function applyEvent(state, event) {
       const stage = getStage(state, payload.stage)
       if (stage.selected) {
         invariant(payload.runtime_skip === true, `${payload.stage} 缺少运行时跳过标记。`, 'EVENT_DOMAIN_INVALID')
-        invariant(event.actor === 'user', `${payload.stage} 只能由用户跳过。`, 'EVENT_DOMAIN_INVALID')
+        const autoSkipPrototype = event.actor === 'agent:codex'
+          && payload.auto_skip === true
+          && payload.stage === 'S3'
+          && ['no-ui-change', 'simple-existing-layout'].includes(payload.assessment)
+        invariant(event.actor === 'user' || autoSkipPrototype, `${payload.stage} 的跳过来源无效。`, 'EVENT_DOMAIN_INVALID')
+        // New runtime skip events explicitly preserve the user's confirmation fact.
+        // Older task histories predate this field and remain valid through actor=user.
+        if (event.actor === 'user' && payload.user_confirmed !== undefined) {
+          invariant(payload.user_confirmed === true, `${payload.stage} 缺少用户确认跳过事实。`, 'EVENT_DOMAIN_INVALID')
+          invariant(payload.confirmation_source === 'user', `${payload.stage} 的跳过确认来源必须是用户。`, 'EVENT_DOMAIN_INVALID')
+        }
         invariant(state.current_stage === payload.stage, `${payload.stage} 不是当前阶段。`, 'EVENT_DOMAIN_INVALID')
         invariant(
           ['pending', 'in_progress'].includes(stage.status),
@@ -157,10 +182,96 @@ function applyEvent(state, event) {
       stage.skip_reason = payload.reason
       break
     }
+    case 'stage.unskipped': {
+      const stage = getStage(state, payload.stage)
+      invariant(stage.selected, `${payload.stage} 未被任务画像选中。`, 'EVENT_DOMAIN_INVALID')
+      invariant(event.actor === 'user', `${payload.stage} 只能由用户撤销跳过。`, 'EVENT_DOMAIN_INVALID')
+      invariant(payload.user_confirmed === true, `${payload.stage} 缺少用户确认撤销跳过事实。`, 'EVENT_DOMAIN_INVALID')
+      invariant(payload.confirmation_source === 'user', `${payload.stage} 的撤销确认来源必须是用户。`, 'EVENT_DOMAIN_INVALID')
+      invariant(stage.status === 'skipped', `${payload.stage} 不能从 ${stage.status} 撤销跳过。`, 'EVENT_DOMAIN_INVALID')
+      const stageIndex = state.selected_stages.indexOf(payload.stage)
+      const completedAfter = state.selected_stages
+        .slice(stageIndex + 1)
+        .filter((id) => state.stages[id]?.status === 'completed')
+      // Legacy histories predate the explicit completed-stage revocation flag.
+      // New events always carry the list, so only new unskip operations enforce
+      // the linear-history gate while old facts remain replayable.
+      const hasRevocationList = Object.prototype.hasOwnProperty.call(payload, 'revoke_completed_stages')
+      const revoked = payload.revoke_completed_stages ?? []
+      if (hasRevocationList) {
+        invariant(Array.isArray(revoked), `${payload.stage} 的已完成阶段撤销列表无效。`, 'EVENT_DOMAIN_INVALID')
+        const revokedSet = new Set(revoked)
+        invariant(
+          revokedSet.size === revoked.length
+            && revokedSet.size === completedAfter.length
+            && completedAfter.every((id) => revokedSet.has(id)),
+          `${payload.stage} 撤销跳过时必须同时明确处理所有后续已完成阶段。`,
+          'EVENT_DOMAIN_INVALID',
+        )
+      }
+      stage.status = 'pending'
+      stage.skipped_at = null
+      stage.skip_reason = null
+      for (const revokedStageId of revoked) {
+        const revokedStage = getStage(state, revokedStageId)
+        revokedStage.status = 'pending'
+        revokedStage.started_at = null
+        revokedStage.completed_at = null
+        state.artifacts = state.artifacts.map((artifact) => artifact.stage === revokedStageId
+          ? { ...artifact, invalidated: true, invalidated_at: event.occurred_at, invalidation_reason: 'stage_reopened' }
+          : artifact)
+        state.checks = state.checks.map((check) => check.stage === revokedStageId
+          ? { ...check, invalidated: true, invalidated_at: event.occurred_at, invalidation_reason: 'stage_reopened' }
+          : check)
+        for (const [name, approval] of Object.entries(state.approvals)) {
+          if (approval.scope !== revokedStageId) continue
+          state.approvals[name] = {
+            ...approval,
+            status: 'revoked',
+            granted_at: null,
+            granted_by: null,
+            note: null,
+            required_at: event.occurred_at,
+            revoked_at: event.occurred_at,
+            ...(Object.prototype.hasOwnProperty.call(approval, 'content_confirmation')
+              ? { content_confirmation: undefined }
+              : {}),
+          }
+          delete state.approvals[name].content_confirmation
+        }
+      }
+      break
+    }
+    case 'stage.recovery_attempted': {
+      const stage = getStage(state, payload.stage)
+      invariant(state.current_stage === payload.stage, `${payload.stage} 不是当前阶段。`, 'EVENT_DOMAIN_INVALID')
+      invariant(['pending', 'in_progress'].includes(stage.status), `${payload.stage} 当前状态不能记录恢复尝试。`, 'EVENT_DOMAIN_INVALID')
+      invariant(['passed', 'failed'].includes(payload.result), `${payload.stage} 的恢复结果无效。`, 'EVENT_DOMAIN_INVALID')
+      state.recovery_attempts.push({
+        id: event.event_id,
+        stage: payload.stage,
+        result: payload.result,
+        action: payload.action,
+        summary: payload.summary ?? null,
+        attempted_at: event.occurred_at,
+      })
+      break
+    }
     case 'stage.blocked': {
       const stage = getStage(state, payload.stage)
       invariant(state.current_stage === payload.stage, `${payload.stage} 不是当前阶段。`, 'EVENT_DOMAIN_INVALID')
       invariant(['pending', 'in_progress'].includes(stage.status), `${payload.stage} 不能从 ${stage.status} 阻塞。`, 'EVENT_DOMAIN_INVALID')
+      if (payload.recovery_attempt_id) {
+        const latestRecovery = [...state.recovery_attempts]
+          .reverse()
+          .find((attempt) => attempt.stage === payload.stage)
+        invariant(latestRecovery?.id === payload.recovery_attempt_id
+          && latestRecovery.result === 'failed'
+          && !latestRecovery.consumed_at,
+        `${payload.stage} 阻塞前必须有尚未使用的失败恢复尝试。`,
+        'EVENT_DOMAIN_INVALID')
+        latestRecovery.consumed_at = event.occurred_at
+      }
       const blocker = {
         id: event.event_id,
         stage: payload.stage,
@@ -215,6 +326,9 @@ function applyEvent(state, event) {
         granted_at: event.occurred_at,
         granted_by: event.actor,
         note: payload.note ?? null,
+        ...(payload.content_confirmation
+          ? { content_confirmation: payload.content_confirmation }
+          : {}),
       }
       break
     }
@@ -261,6 +375,7 @@ function applyEvent(state, event) {
   state.last_event_id = event.event_id
   state.event_count += 1
   updateCurrentStage(state)
+  updateTaskStatus(state)
 }
 
 export function projectEvents(events, expectedTaskId) {

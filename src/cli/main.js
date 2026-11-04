@@ -1,4 +1,5 @@
 import { parseArgs } from './args.js'
+import { hooksCommand } from '../hooks/commands.js'
 import {
   approveCommand,
   bindPresetCommand,
@@ -11,9 +12,11 @@ import {
   rebuildCommand,
   recordArtifactCommand,
   recordCheckCommand,
+  recordRecoveryCommand,
   reviewConfigCommand,
   requireApprovalCommand,
   skipStageCommand,
+  unskipStageCommand,
   startStageCommand,
   stageContractCommand,
   statusCommand,
@@ -25,25 +28,37 @@ import { workspaceInitCommand } from '../workspace/init.js'
 import { createEngineContext, loadRuntimeConfig, loadWorkspaceConfig } from '../workflow/config.js'
 import { findWorkspaceRoot } from '../workspace/paths.js'
 import { HarnessError } from '../errors.js'
+import path from 'node:path'
+import { loadTask } from '../workspace/store.js'
 
 const HELP = `Project Dev Harness
 
 用法：dev-harness <command> [arguments] [options]
 
 命令：
-  setup [--workspace <path>] [--preset <name|path>] [高级选项]
+  setup [--workspace <path>] [--preset <name|path>] [高级选项]  # 自动检测全局 Hook
   workspace-init --workspace <path> --preset <name|path> [--name <name>]
                  [--adapter codex] [--repository <id=path> ...]
                  [--product <id>] [--product-name <name>] [--no-agents]
+  hooks install|update|uninstall|doctor [--global] [--adapter codex] [--target <repo-path>]
+  hooks bind <task> --session <session-id>
+  hooks unbind|context --session <session-id>
+  hooks snapshot <task> --session <session-id> --label review|test [--repository id=path ...]
+  hooks continuation enable --session <session-id> --through-stage <stage> --authorization <source> [--max-continuations 20] [--repository id=path ...]
+  hooks continuation pause|wait --session <session-id> --reason <reason>
+  hooks continuation status --session <session-id>
+  hooks dispatch --adapter codex  # 读取 stdin 事件 JSON
   init <task> --name <name> --product <product> --profile <profile>
   status <task>
   start-stage <task> <stage>
   complete-stage <task> <stage>
-  skip-stage <task> <stage> --reason <reason>
+  skip-stage <task> <stage> --reason <reason> --actor user --confirm-skip [--auto-skip --assessment no-ui-change|simple-existing-layout]
+  unskip-stage <task> <stage> --reason <reason> --actor user --confirm-skip [--confirm-revoke-completed]
   block <task> <stage> --reason <reason>
+  record-recovery <task> <stage> --result passed|failed --action <action> --summary <summary>
   unblock <task> <blocker-id> [--note <note>]
   require-approval <task> <name> --reason <reason> [--scope <stage>]
-  approve <task> <name> --actor user [--note <note>]
+  approve <task> <name> --actor user [--confirm-content] [--note <note>]
   record-artifact <task> <type> <value> --stage <stage> --kind path|url|text
   record-check <task> <name> --stage <stage> --result passed|failed
   review-config <task> [--stage <stage>]
@@ -51,7 +66,7 @@ const HELP = `Project Dev Harness
   trace <task>
   rebuild <task>
   preset-status [<task>]
-  stage-contract <stage>
+  stage-contract <stage> [--task <task>]
   bind-preset <task> --actor user [--note <note>]
   migrate-preset <task> --actor user --note <note>
 
@@ -68,12 +83,14 @@ const COMMANDS = {
   'start-stage': startStageCommand,
   'complete-stage': completeStageCommand,
   'skip-stage': skipStageCommand,
+  'unskip-stage': unskipStageCommand,
   block: blockCommand,
   unblock: unblockCommand,
   'require-approval': requireApprovalCommand,
   approve: approveCommand,
   'record-artifact': recordArtifactCommand,
   'record-check': recordCheckCommand,
+  'record-recovery': recordRecoveryCommand,
   'review-config': reviewConfigCommand,
   validate: validateCommand,
   trace: traceCommand,
@@ -97,12 +114,28 @@ export async function run(argv, environment = {}) {
 
   const handler = COMMANDS[parsed.command]
   const engine = await createEngineContext()
+  if (parsed.command === 'hooks') {
+    if (parsed.positional[0] === 'dispatch') {
+      try {
+        const result = await hooksCommand(engine, parsed.positional, parsed.options, environment)
+        process.stdout.write(`${JSON.stringify(result)}\n`)
+      } catch (error) {
+        // Hook failures are advisory; never forge approvals or stop ordinary chat.
+        process.stdout.write(`${JSON.stringify({ systemMessage: `Project Dev Harness Hook 未完成：${error.code ?? 'HOOK_FAILED'}；运行 hooks doctor 排查。` })}\n`)
+      }
+    } else {
+      printResult(await hooksCommand(engine, parsed.positional, parsed.options, environment), { json: Boolean(parsed.options.json) })
+    }
+    return 0
+  }
   if (parsed.command === 'workspace-init' || parsed.command === 'setup') {
     const result = await workspaceInitCommand({
       toolRoot: engine.toolRoot,
       validators: engine.validators,
       cwd: environment.cwd ?? process.cwd(),
+      codexHome: environment.codexHome,
     }, parsed.positional, parsed.options)
+    if (result.hooks?.warning) process.stderr.write(`Hook 提示：${result.hooks.warning}\n`)
     printResult(result, { json: Boolean(parsed.options.json) })
     return 0
   }
@@ -113,7 +146,21 @@ export async function run(argv, environment = {}) {
     parsed.options.workspace ? String(parsed.options.workspace) : null,
   )
   const workspace = await loadWorkspaceConfig(workspaceRoot, engine.validators)
-  const config = await loadRuntimeConfig(engine, workspace)
+  let presetPath = workspace.presetPath
+  if (parsed.command === 'init' || (parsed.command === 'stage-contract' && !parsed.options.task)) {
+    presetPath = parsed.options.preset
+      ? path.resolve(workspaceRoot, String(parsed.options.preset))
+      : workspace.newTaskPresetPath ?? presetPath
+  } else if (['bind-preset', 'migrate-preset'].includes(parsed.command)) {
+    if (parsed.options.preset) presetPath = path.resolve(workspaceRoot, String(parsed.options.preset))
+  } else {
+    const taskId = parsed.command === 'stage-contract' ? parsed.options.task : parsed.positional[0]
+    if (taskId) {
+      const loaded = await loadTask(workspace, String(taskId), engine.validators)
+      if (loaded.state.preset?.path) presetPath = path.resolve(workspaceRoot, loaded.state.preset.path)
+    }
+  }
+  const config = await loadRuntimeConfig(engine, { ...workspace, presetPath })
   const result = await handler({ config, workspace }, parsed.positional, parsed.options)
   printResult(result, { json: Boolean(parsed.options.json) })
   return 0
