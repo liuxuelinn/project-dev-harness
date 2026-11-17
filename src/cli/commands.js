@@ -1,3 +1,4 @@
+import { migrateProfileState, profileMigrationChanged } from '../projector/profile-migration.js'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import YAML from 'yaml'
@@ -539,24 +540,54 @@ export async function migratePresetCommand(context, positional, options) {
   const actor = actorOption(options)
   const note = requireOption(options, 'note')
   invariant(actor === 'user', 'Preset 迁移必须显式使用 --actor user。', 'PRESET_ACTOR_REQUIRED')
-  return (await mutateTask(context.workspace, taskId, context.config.validators, async (state) => {
+  return (await mutateTask(context.workspace, taskId, context.config.validators, async (state, events) => {
     invariant(state.preset !== null, '任务尚未绑定 Preset，请先使用 bind-preset。', 'PRESET_NOT_BOUND')
-    invariant(!presetMatches(context.config, state), '任务已经使用当前 Preset，无需迁移。', 'PRESET_ALREADY_CURRENT')
+    const profile = context.config.profiles[state.profile]
+    invariant(profile, `目标Preset缺少画像 ${state.profile}。`, 'PROFILE_UNKNOWN')
+    const graph = {
+      profile: state.profile,
+      profile_name: profile.name,
+      all_stages: context.config.stages.map(({ id, name }) => ({ id, name })),
+      selected_stages: [...profile.stages],
+      note,
+    }
+    const migrated = migrateProfileState(state, graph)
+    const graphChanged = profileMigrationChanged(state, migrated)
+    const presetChanged = !presetMatches(context.config, state)
+    invariant(presetChanged || graphChanged, '任务已经使用当前 Preset及阶段，无需迁移。', 'PRESET_ALREADY_CURRENT')
     assertEvidenceCurrent(context.config, state)
     await assertCompletedArtifactFiles(context.config, context.workspace, state)
-    return [createEvent({
-      taskId,
-      actor,
-      type: 'preset.migrated',
+    // A new requirement must not be silently backfilled into completed history.
+    for (const stage of context.config.stages.filter(stage => state.stages[stage.id]?.status === 'completed')) {
+      for (const name of stage.required_artifacts ?? []) {
+        invariant(state.artifacts.some(item => item.stage === stage.id && item.type === name && !item.invalidated),
+          `${stage.id} 的已完成记录缺少新要求产物 ${name}。`, 'MIGRATION_EVIDENCE_REQUIRED')
+      }
+      for (const name of stage.required_checks ?? []) {
+        const latest = [...state.checks].reverse().find(item => item.stage === stage.id && item.name === name && !item.invalidated)
+        invariant(latest?.result === 'passed', `${stage.id} 的已完成记录缺少通过检查 ${name}。`, 'MIGRATION_EVIDENCE_REQUIRED')
+      }
+    }
+    const additions = []
+    if (presetChanged) additions.push(createEvent({
+      taskId, actor, type: 'preset.migrated',
       payload: {
-        id: context.config.preset.id,
-        name: context.config.preset.name,
-        version: context.config.preset.version,
-        fingerprint: context.config.preset.fingerprint,
-        path: context.config.preset.path,
-        note,
+        id: context.config.preset.id, name: context.config.preset.name,
+        version: context.config.preset.version, fingerprint: context.config.preset.fingerprint,
+        path: context.config.preset.path, note,
       },
-    })]
+    }))
+    if (graphChanged) {
+      additions.push(createEvent({ taskId, actor, type: 'profile.migrated', payload: graph }))
+      for (const stage of graph.all_stages.filter(stage => !state.stages[stage.id] && !profile.stages.includes(stage.id))) {
+        additions.push(createEvent({ taskId, actor, type: 'stage.skipped', payload: {
+          stage: stage.id, reason: profile.skipped?.[stage.id] ?? '当前任务画像未选择该阶段。',
+        } }))
+      }
+    }
+    // Validate replay before appending; an invalid migration must not poison the log.
+    projectEvents([...events, ...additions], taskId)
+    return additions
   })).state
 }
 
@@ -581,6 +612,7 @@ export async function traceCommand(context, positional) {
 function summarizeEvent(event) {
   const payload = event.payload
   if (payload.stage) return `${payload.stage}${payload.reason ? `：${payload.reason}` : payload.summary ? `：${payload.summary}` : ''}`
+  if (event.type === 'profile.migrated') return `${payload.profile}：同步阶段列表`
   if (event.type.startsWith('preset.')) return `${payload.id}@${payload.version}`
   if (payload.name) return payload.name
   if (payload.type) return `${payload.type}=${payload.value}`

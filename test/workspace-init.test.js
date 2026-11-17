@@ -37,7 +37,13 @@ test('workspace-init 创建配置、产品、Codex Skill 和 AGENTS 接入段', 
   assert.deepEqual(products.products['demo-suite'].repositories, ['web', 'api'])
   assert.equal(result.skill_link_state, 'created')
   assert.equal(path.resolve(path.dirname(result.skill_link), await fs.readlink(result.skill_link)), path.join(TOOL_ROOT, 'adapters', 'codex', 'skills', 'project-development-orchestrator'))
-  assert.match(await fs.readFile(path.join(root, 'AGENTS.md'), 'utf8'), /project-dev-harness:start/)
+  const agents = await fs.readFile(path.join(root, 'AGENTS.md'), 'utf8')
+  assert.match(agents, /project-dev-harness:start/)
+  assert.match(agents, /任务流程文档维护默认授权/)
+  assert.match(agents, /当前及后续由用户发起的任务/)
+  assert.match(agents, /无需逐工作空间、逐任务或逐文档再次询问/)
+  assert.match(agents, /草案\/待确认\/待审批/)
+  assert.match(agents, /不得据此登记内容已获批准或跳过门禁/)
   assert.equal(JSON.parse((await runCli(root, ['preset-status', '--json'])).stdout).current.id, 'basic')
 })
 
@@ -52,9 +58,10 @@ test('setup 在当前目录使用内置默认值完成零参数初始化', async
   assert.equal(await fs.realpath(result.workspace), await fs.realpath(root))
   assert.equal(result.adapter, 'codex')
   assert.equal(result.preset.id, 'senguo')
-  assert.equal(result.preset.version, '3.3.0')
-  assert.equal(workspace.preset.path, path.join(TOOL_ROOT, 'presets', 'senguo-3.3.0'))
+  assert.equal(result.preset.version, '3.4.0')
+  assert.equal(workspace.preset.path, path.join(TOOL_ROOT, 'presets', 'senguo-3.4.0'))
   assert.equal(packageJson.bin.pdh, 'bin/dev-harness.mjs')
+  assert.match(await fs.readFile(path.join(root, 'AGENTS.md'), 'utf8'), /任务流程文档维护默认授权/)
 })
 
 test('workspace-init 自动发现一级子 Git 仓库并生成默认产品', async (t) => {

@@ -57,7 +57,7 @@ cd /path/to/project
 pdh setup
 ```
 
-`setup` 默认使用当前目录、内置 `senguo-3.3.0` Preset 和 Codex Adapter，并自动推导工作空间名称、产品名称和仓库映射，无需手工创建 `.harness`。旧 Workspace 不会自动迁移。
+`setup` 默认使用当前目录、内置 `senguo-3.4.0` Preset 和 Codex Adapter，并自动推导工作空间名称、产品名称和仓库映射，无需手工创建 `.harness`。旧 Workspace 不会自动迁移。
 
 命令会自动完成：
 
@@ -67,6 +67,7 @@ pdh setup
 - 创建默认产品，并关联发现到的全部仓库；
 - 为 Codex 创建 `project-development-orchestrator` Skill 链接；
 - 创建或安全追加带边界标记的 `AGENTS.md` 接入说明；
+- 在接入说明中默认授予当前及后续任务的流程文档维护许可：可直接在 `document_store` 下创建、更新文档及附件，不再逐工作空间或逐任务询问落盘；草案如实标记，需求/方案内容、数据库结构变更及阶段审批仍单独执行，用户可撤销或限制本许可；
 - Codex Adapter 自动检测全局 Hook：缺失则安装，完整已有安装只读复用，冲突则保留原配置并提示。
 
 非 Git 目录或需要显式控制仓库 ID 时，可使用完整参数；`pdh workspace-init` 与 `pdh setup` 等价：
@@ -75,7 +76,7 @@ pdh setup
 pdh workspace-init \
   --workspace /path/to/project \
   --name producer-suite \
-  --preset senguo-3.3.0 \
+  --preset senguo-3.4.0 \
   --repository mobile=./mobile \
   --repository admin=./admin \
   --repository backend=./backend \
@@ -97,13 +98,20 @@ skill-map.yaml
 evidence-catalog.yaml
 ```
 
-仓库内置 `presets/senguo-3.3.0` 作为新 Workspace 默认发行配置；保留 `presets/senguo`（3.1.0）和 `presets/senguo-3.2.0` 供既有任务恢复，显式 `--preset senguo` 仍可选择旧版。核心测试使用独立的中性 Preset。
+仓库内置 `presets/senguo-3.4.0` 作为新 Workspace 默认发行配置；保留 `presets/senguo`（3.1.0）、`presets/senguo-3.2.0` 和 `presets/senguo-3.3.0` 供既有任务恢复，显式 `--preset senguo` 仍可选择旧版。核心测试使用独立的中性 Preset。
+
+3.4.0 将测试拆成 `S6 用例定稿与评审 → S6M 主流程测试 → 用户确认 → S7 全量测试 → S7A 测试后审查`。S6 在同一份全量用例中逐项标记 `main_flow=true/false`（可细化到参数/断言），主流程以快速跑通主要业务链路和本次开发主要逻辑为目标；通常不展开细节、边界、并发、权限，任务本身针对这些问题时必须入选。S6 新增 `main_flow_selection` 选择评审检查；S6M 仅执行入选项，登记 `main_flow_test_report`、`main_flow_test`。完成后必须展示结果和全量剩余范围，取得真实用户明确确认，再执行 `approve <task> main_flow_test --actor user --note <确认来源与范围>`；CLI 会阻止未确认时开始 S7，既有持续推进授权不能代替这次结果确认。
+
+S7 的全量范围仍是 S6 完整用例集，已通过且版本/需求/环境/数据配置/依赖未受影响的主流程项引用原证据，不重复执行或计数。只补跑未覆盖、未通过及变化影响的项，按唯一用例ID/参数/断言汇总覆盖；剩余为空时记录复用依据，不为凑阶段重跑。主流程失败或未验证不能记通过；CLI 校验声明产物、检查和审批，主流程选择及逐项证据的语义由执行者核验。仅文档画像同时跳过 S6M。旧 Preset 原样保留，已有任务不自动迁移。
 
 3.3.0 的 S2 按 `demand-analysis-investigator` → `requirement-implementation-plan` → `test-case-design` 执行。先生成并登记 `需求说明.md`（`requirement_document`），再以它为输入生成并登记 `需求实现方案.md`（`implementation_plan`）；需求说明重新登记后，较早的方案登记失效。CLI拒绝倒序登记，并在S2结束时重新检查两份独立Markdown文件实际存在、非空且位于任务文档目录，拒绝URL替代、空文件、重复inode和越界链接。`plan` 审批必须在完整展示两份文档正文并获得用户明确确认后执行 `approve <task> plan --actor user --confirm-content`；CLI记录两份文件的 SHA-256，后续阶段发现内容变化会要求重新确认。文件检查不证明内容正确，审批也不能用局部范围或数据库确认替代完整文档确认。
 
-需要让旧Workspace中的新任务使用新版时，增加可选的 `new_task_preset: {path: /absolute/path/to/presets/senguo-3.3.0}`，保留原 `preset.path`。新任务在创建事件中固定Preset路径；已有记录路径的任务按其路径读取，旧事件未记录路径则沿用Workspace原preset。`stage-contract <stage> --task <task-id>`读取对应任务契约，无task时展示新任务默认契约。不能把新默认值当成旧任务迁移或历史证据通过。
+需要让旧Workspace中的新任务使用新版时，增加可选的 `new_task_preset: {path: /absolute/path/to/presets/senguo-3.4.0}`，保留原 `preset.path`。新任务在创建事件中固定Preset路径；已有记录路径的任务按其路径读取，旧事件未记录路径则沿用Workspace原preset。`stage-contract <stage> --task <task-id>`读取对应任务契约，无task时展示新任务默认契约。不能把新默认值当成旧任务迁移或历史证据通过。
 
 `file_validation: {filename: 需求说明.md}` 和 `requires_artifacts: [requirement_document]` 是Evidence Catalog的可选通用产物约束；没有这些字段的旧Preset与自定义Preset保持原行为。显式迁移仍需真实用户授权，可用 `migrate-preset <task> --preset <target-path> --actor user --note <reason>`，并核对已完成阶段的新文件门禁；不可合法补齐时保留原绑定。
+
+`migrate-preset`同时同步该画像的阶段列表：追加可重放的`profile.migrated`事件，新选中阶段以pending插入目标顺序，画像未选中的新增阶段按原规则跳过；旧阶段状态、证据、审批和用户跳过决定保留。已被旧工具仅更新版本、遗漏新增阶段的任务，可使用同一条命令和相同Preset补齐阶段，不伪造版本升级；完全一致时拒绝重复写入。迁移不会删除/重排旧阶段、改变原选择、在已开始/已完成阶段之前插入新前置，或把历史缺少的新证据记为通过；此类不安全变更会在追加事件前拒绝。仅更新Runtime或读取旧任务不会自动迁移。
+
 
 
 3.2.0 将关键验收标准前移到 S2/S3，S6 分开用例设计和评审门禁，S7 分开功能、视觉和产品一致性检查。无 UI 影响时界面检查仅表示不适用判定完成，报告和 summary 必须明示依据，不伪报视觉测试通过。CLI 校验产物/检查的存在和结果，不能验证截图内容或报告真实性。
@@ -269,6 +277,8 @@ pdh hooks uninstall --workspace /path/to/workspace
 
 ### 会话与任务绑定
 
+任务初始化或恢复后，Codex 编排负责人必须先完成“绑定当前聊天 → 读取契约 → 核验已有授权 → 登记续跑终点 → 读回状态”，再开始阶段工作。具体执行规则见 [编排 Skill 的初始化或恢复流程](adapters/codex/skills/project-development-orchestrator/SKILL.md#当前聊天接入与自动续跑初始化恢复均执行)。`init` 本身不自动绑定聊天或推断授权范围；全局 Hook 的安装和信任也不等于自动续跑已登记。会话 ID 使用 Hook 或当前进程环境明确提供的真实值。
+
 `SessionStart`（包括恢复、压缩后的启动）提供候选任务，不按最近更新时间自动选择。只有本聊天明确处理某任务时，按 Hook 提供的真实会话 ID 绑定：
 
 ```bash
@@ -296,11 +306,15 @@ pdh hooks snapshot TASK-1 --session SESSION-ID --label test --workspace /path/to
 
 使用独立 worktree 时，必须传入每个实际工作仓库路径，例如 `--repository web=/path/to/workspace/.worktrees/TASK-1/web`。默认使用 Workspace 中该任务的仓库映射，不从自由文本分支证据猜测目录。
 
+Workspace 外的 Codex 受管目录可显式传入真实绝对路径，但仅接受配置仓库的同源已登记 linked worktree：Git common-dir 必须相同，worktree 管理目录及 gitdir 反向指针必须匹配实际 Git 根目录。不以相同 origin URL 判定同源；独立 clone、其他仓库、子目录、失效/伪造登记或符号链接逃逸均被拒绝。未指定覆盖时不会自动搜索外部工作树，也不改变会话所属 Workspace、owner、Preset 或审批。校验兼容 Git 2.33，不依赖 `git worktree list --porcelain -z`。
+
 review/test 摘要分别保存 HEAD、分支、暂存/未暂存 diff 和未跟踪文件内容的综合哈希，仅保存哈希，不保存 diff 或文件正文。摘要本身不证明测试或审查发生；若登记后才改代码再建立摘要，也不能证明旧证据适用于新代码。出现版本变化或无法完整读取时提示人工评估，不改写历史通过记录。Git 命令超时、超过 200 个未跟踪文件或摘要大小限制等情况不建立伪完整摘要；子模块内部变更需另行核验。
 
 ### Stop Hook 自动续跑
 
 仅绑定任务不足以开启自动续跑。负责人应先核验真实用户指令、已有持久授权及本次工作范围，再登记本会话的授权终点与可定位来源；不因任务尚未完成就推断执行授权，无需用户重复批准已经明确授权的事项。
+
+初始化或恢复时若仍有授权范围内工作，执行 enable 后必须用 status 核对任务 ID、`continuation.mode=enabled` 和 `through_stage`；CLI 失败或只完成安装检查不能报告续跑已登记。没有剩余授权工作不启用；等待用户决定时用 wait，用户暂停或范围结束时用 pause。收到新的真实用户输入后重新核对任务及授权，仍需推进时重新 enable 并读回状态，保留现有预算及阶段门禁。任务状态、真实 Stop 触发和应用信任状态分别核验，不以其中一项代替其余项。
 
 ```bash
 pdh hooks continuation enable --session SESSION-ID --workspace /path/to/workspace \
@@ -310,7 +324,7 @@ pdh hooks continuation wait --session SESSION-ID --workspace /path/to/workspace 
 pdh hooks continuation pause --session SESSION-ID --workspace /path/to/workspace --reason "用户要求暂停或本次范围已完成"
 ```
 
-`--through-stage` 必须为当前或后续已选阶段。只记录当前至终点的阶段范围及 Preset 指纹，契约变化或超过终点后不再续跑；阶段内还需负责人遵守真实授权的具体动作限制。CLI 只登记来源摘要，不验证其语义真实性，不产生新的业务、发布、数据库权限或用户审批。使用独立 worktree 时同样传 `--repository id=绝对路径`，否则首次启用只能观测 Workspace 默认仓库映射。同一次授权内可再次 enable 补充或更新观测路径：显式路径须为 Workspace 内可读取的 Git 根目录，未再次指定的仓库保留原 worktree。更新路径仅为新目标建立基线，不计为工作进展，原授权、已用轮数、无进展计数及总预算均保留；暂停后的重新启用仍遵守新用户输入要求。
+`--through-stage` 必须为当前或后续已选阶段。只记录当前至终点的阶段范围及 Preset 指纹，契约变化或超过终点后不再续跑；阶段内还需负责人遵守真实授权的具体动作限制。CLI 只登记来源摘要，不验证其语义真实性，不产生新的业务、发布、数据库权限或用户审批。使用独立 worktree 时同样传 `--repository id=绝对路径`，否则首次启用只能观测 Workspace 默认仓库映射。同一次授权内可再次 enable 补充或更新观测路径：显式路径须为 Workspace 内可读取的 Git 根目录，或上文规定的同源已登记外部 linked worktree；未再次指定的仓库保留原 worktree，保留的外部路径在重新 enable 时也重新验证。每次快照和后续代码观测均重新验证身份，登记失效时不生成伪完整摘要、不回退共享 checkout 或把可用性变化算作进展。更新路径仅为新目标建立基线，不计为工作进展，原授权、已用轮数、无进展计数及总预算均保留；暂停后的重新启用仍遵守新用户输入要求。
 
 正常 Stop 时，仅在任务为 `executing`、无开放阻塞或待审批、一致性校验通过、阶段位于授权范围内且通过开始阶段门禁时，返回原生 `decision: block` 和续跑原因。Codex 会据此生成续跑提示；提示明确沿用原授权，不能把它当成新的用户批准。任务完成、范围结束、计划模式、状态异常、缺少 turn_id 或明显正在询问用户时，正常结束回合。
 
@@ -325,3 +339,9 @@ pdh hooks continuation pause --session SESSION-ID --workspace /path/to/workspace
 Hook 失败输出简短诊断，不自动批准或伪造成功。状态文件保护只在明确识别到直接写入时返回 deny，其他异常按提示排查；关键门禁仍由 Runtime 和发布入口执行。安装和同会话辅助状态使用独占锁，Hook 不并发写任务事件。多仓库摘要为顺序读取，不是文件系统事务快照，必须在代码稳定后建立，后续有并发写入应重新核验。
 
 协议依据：[Codex Hooks](https://learn.chatgpt.com/docs/hooks)。源码中 `src/hooks/` 是公共处理层，`adapters/codex/hooks/` 封装 Codex 配置和返回格式。
+
+### 总控批次 Stop 门禁
+
+多任务总控可显式使用 `hooks batch bind --batch <批次配置> --checker <coordination.rb> --session <真实总控ID> --authorization <真实来源>`；绑定在原workspace内，须匹配批次总控。不会自动绑定普通聊天、fork会话或现存批次。`hooks batch context|status|observe|pause|resume`管理该绑定；不写owner Harness。总控新输入触发回复引用登记，Stop调用协调脚本检查闭环；每次真实用户输入最多纠正2次，Interrupt优先，超限明确告警。推荐和审批语义仍由模型及真实用户核验。完整契约见 parallel-development-coordinator 的 `references/coordinator-stop-hook.md`。
+
+联动回归：`COORDINATION_CHECKER=<skill>/scripts/coordination.rb node --test test/coordinator-hook.test.js`（未提供checker时显式skip，不冒充已联测）。

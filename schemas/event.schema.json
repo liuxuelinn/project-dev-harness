@@ -15,6 +15,7 @@
         "preset.bound",
         "preset.migrated",
         "profile.selected",
+        "profile.migrated",
         "stage.started",
         "stage.completed",
         "stage.skipped",

@@ -19,6 +19,13 @@ const AGENTS_BLOCK = `${AGENTS_START}
 - 将同目录的 \`task.yaml\` 视为可重建的只读快照。
 - Preset 未绑定或指纹不一致时不得推进，迁移必须获得用户明确确认。
 - 未通过 CLI 阶段门禁时不得越级推进。
+
+### 任务流程文档维护默认授权
+
+- 通过 \`setup\` / \`workspace-init\` 初始化本工作空间时，默认启用本授权：当前及后续由用户发起的任务，可以直接在 Workspace \`document_store\` 下创建任务目录，创建并持续更新需求、实现方案、原型说明、测试用例、审查报告、测试报告及相关截图/附件，无需逐工作空间、逐任务或逐文档再次询问维护或落盘许可。
+- 恢复任务或新开会话时直接复用本节作为授权来源；授权持续有效，直至用户明确撤销或调整。用户另有明确限制时遵守其限制。
+- 未确认内容可以保存为明确标注“草案/待确认/待审批”的文档，并如实维护确认状态。
+- 本授权仅覆盖任务流程文档维护；需求与方案内容、数据库结构变更及其他实际阶段审批仍按任务契约处理，不得据此登记内容已获批准或跳过门禁。
 ${AGENTS_END}`
 
 async function pathExists(file) {
@@ -142,7 +149,7 @@ export async function workspaceInitCommand(context, _positional, options) {
   const adapter = optionalOption(options, 'adapter', 'codex')
   identifier(adapter, 'Adapter ID')
   invariant(!options.hooks || adapter === 'codex', '--hooks 当前仅支持 codex。', 'HOOK_ADAPTER_UNSUPPORTED')
-  const presetRequest = optionalOption(options, 'preset', 'senguo-3.3.0')
+  const presetRequest = optionalOption(options, 'preset', 'senguo-3.4.0')
   const preset = await resolvePreset(context.toolRoot, context.cwd, presetRequest, context.validators)
 
   const repositorySpecs = optionValues(options, 'repository')

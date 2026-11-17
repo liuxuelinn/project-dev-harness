@@ -41,6 +41,8 @@ const HELP = `Project Dev Harness
                  [--adapter codex] [--repository <id=path> ...]
                  [--product <id>] [--product-name <name>] [--no-agents]
   hooks install|update|uninstall|doctor [--global] [--adapter codex] [--target <repo-path>]
+  hooks batch bind --session <session-id> --batch <config-path> --checker <coordination.rb-path> --authorization <source>
+  hooks batch context|status|observe|pause|resume --session <session-id> [--reason <reason> | --authorization <source>]
   hooks bind <task> --session <session-id>
   hooks unbind|context --session <session-id>
   hooks snapshot <task> --session <session-id> --label review|test [--repository id=path ...]

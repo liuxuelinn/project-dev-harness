@@ -7,7 +7,7 @@ import { HarnessError, invariant } from '../errors.js'
 
 const execute = promisify(execFile)
 async function git(directory, args) {
-  const { stdout } = await execute('git', ['-C', directory, ...args], { timeout: 2000, maxBuffer: 8 * 1024 * 1024, encoding: 'buffer' })
+  const { stdout } = await execute('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', directory, ...args], { timeout: 2000, maxBuffer: 8 * 1024 * 1024, encoding: 'buffer' })
   return stdout
 }
 
@@ -18,20 +18,51 @@ export function repositoryPaths(workspace, state, overrides = []) {
     const id = spec.slice(0, separator)
     invariant(separator > 0 && Object.hasOwn(result, id), '仓库覆盖应为任务仓库 id=path。', 'HOOK_REPOSITORY_INVALID')
     const directory = path.resolve(workspace.root, spec.slice(separator + 1))
-    invariant(inside(workspace.root, directory), '仓库覆盖必须位于当前工作空间。', 'HOOK_REPOSITORY_INVALID')
     result[id] = directory
   }
   return result
 }
 
-export async function validateRepositoryPaths(workspace, repositories) {
+async function repositoryRoot(workspace, id, directory) {
+  invariant(Object.hasOwn(workspace.repositories, id), '仓库必须为 Workspace 配置的仓库。', 'HOOK_REPOSITORY_INVALID')
   const root = await fs.realpath(workspace.root)
+  const real = await fs.realpath(directory)
+  const top = (await git(real, ['rev-parse', '--show-toplevel'])).toString().trim()
+  invariant(await fs.realpath(top) === real, `仓库 ${id} 必须指向 Git 根目录。`, 'HOOK_REPOSITORY_INVALID')
+  if (inside(root, real)) return real
+
+  // An external override must be an explicit real path, never an escaping alias.
+  invariant(!inside(workspace.root, directory) && path.resolve(directory) === real,
+    `仓库 ${id} 外部 worktree 必须使用真实路径，不能通过符号链接逃逸。`, 'HOOK_REPOSITORY_INVALID')
+  const source = await fs.realpath(workspace.repositories[id])
+  invariant(inside(root, source), '配置的源仓库必须位于工作空间内。', 'HOOK_REPOSITORY_INVALID')
+  const sourceTop = (await git(source, ['rev-parse', '--show-toplevel'])).toString().trim()
+  invariant(await fs.realpath(sourceTop) === source, '配置的源目录必须为 Git 根目录。', 'HOOK_REPOSITORY_INVALID')
+  const commonDir = async (cwd) => fs.realpath(path.resolve(cwd,
+    (await git(cwd, ['rev-parse', '--git-common-dir'])).toString().trim()))
+  const common = await commonDir(source)
+  invariant(await commonDir(real) === common, '外部 worktree 与配置仓库的 Git common-dir 不一致。', 'HOOK_REPOSITORY_INVALID')
+
+  // Git 2.33 has no `worktree list --porcelain -z`. Validate its actual
+  // worktrees/<id> registration and reverse pointer without parsing quoted paths.
+  const adminRoot = await fs.realpath(path.join(common, 'worktrees'))
+  const admin = await fs.realpath(path.resolve(real,
+    (await git(real, ['rev-parse', '--git-dir'])).toString().trim()))
+  invariant(path.dirname(admin) === adminRoot, '外部目录不是已登记的 linked worktree。', 'HOOK_REPOSITORY_INVALID')
+  const dotGit = path.join(real, '.git')
+  const reversePointer = path.join(admin, 'gitdir')
+  invariant((await fs.lstat(dotGit)).isFile() && (await fs.lstat(reversePointer)).isFile(),
+    'Worktree 登记指针必须为普通文件。', 'HOOK_REPOSITORY_INVALID')
+  const reverse = (await fs.readFile(reversePointer, 'utf8')).trim()
+  invariant(path.isAbsolute(reverse) && path.resolve(reverse) === dotGit,
+    'Worktree gitdir 反向指针不匹配。', 'HOOK_REPOSITORY_INVALID')
+  return real
+}
+
+export async function validateRepositoryPaths(workspace, repositories) {
   for (const [id, directory] of Object.entries(repositories)) {
     try {
-      const real = await fs.realpath(directory)
-      invariant(inside(root, real), `仓库 ${id} 符号链接超出工作空间。`, 'HOOK_REPOSITORY_INVALID')
-      const top = (await git(real, ['rev-parse', '--show-toplevel'])).toString().trim()
-      invariant(await fs.realpath(top) === real, `仓库 ${id} 必须指向 Git 根目录。`, 'HOOK_REPOSITORY_INVALID')
+      await repositoryRoot(workspace, id, directory)
     } catch (error) {
       if (error instanceof HarnessError) throw error
       throw new HarnessError(`仓库 ${id} 不是可读取的 Git 根目录：${directory}`, 'HOOK_REPOSITORY_INVALID')
@@ -43,10 +74,7 @@ export async function fingerprints(workspace, repositories, { excludeHarnessStat
   const results = {}
   for (const [id, directory] of Object.entries(repositories)) {
     try {
-      const real = await fs.realpath(directory)
-      invariant(inside(await fs.realpath(workspace.root), real), '仓库符号链接超出工作空间。', 'HOOK_REPOSITORY_INVALID')
-      const root = (await git(real, ['rev-parse', '--show-toplevel'])).toString().trim()
-      invariant(await fs.realpath(root) === real, '配置目录不是仓库根目录。', 'HOOK_REPOSITORY_INVALID')
+      const real = await repositoryRoot(workspace, id, directory)
       const head = (await git(real, ['rev-parse', 'HEAD'])).toString().trim()
       const branch = (await git(real, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => Buffer.from('DETACHED'))).toString().trim()
       const paths = excludeHarnessState ? ['--', '.', ':(exclude).harness', ':(exclude).codex'] : []

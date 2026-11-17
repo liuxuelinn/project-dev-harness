@@ -7,11 +7,12 @@ import { loadWorkspaceConfig } from '../workflow/config.js'
 import { findWorkspaceRoot } from '../workspace/paths.js'
 import { validateCommand } from '../cli/commands.js'
 import { codexContext, codexDeny, HOOK_VERSION } from '../../adapters/codex/hooks/config.js'
-import { atomicJson, digest, readJson, withLock } from './storage.js'
+import { atomicJson, digest, inside, readJson, withLock } from './storage.js'
 import { bindSession, candidateContext, readBoundTask, sessionFile, taskContext, unbindSession } from './context.js'
-import { changedRepositories, fingerprints, repositoryPaths } from './evidence.js'
+import { changedRepositories, fingerprints, repositoryPaths, validateRepositoryPaths } from './evidence.js'
 import { installedRuntime, manageHooks } from './install.js'
 import { configureContinuation, continuationDecision, interruptVersion, markInterrupted, observePrompt } from './continuation.js'
+import { coordinatorCommand, dispatchCoordinator } from './coordinator.js'
 import { guardStateFiles } from './policy.js'
 
 async function readInput(stream) {
@@ -40,6 +41,7 @@ export async function dispatchHook(engine, workspace, input) {
   return withLock(workspace.root, file, async () => {
     const saved = await readJson(file)
     if (!saved) return {}
+    if (saved.role === 'coordinator') return dispatchCoordinator(workspace, saved, input, file)
     const loaded = await readBoundTask(engine, workspace, saved.task_id)
     const { state } = loaded
     const messages = []
@@ -124,17 +126,25 @@ export async function hooksCommand(engine, positional, options, environment = {}
     return dispatchHook(engine, workspace, input)
   }
   const session = requireOption(options, 'session')
+  if (action === 'batch') return coordinatorCommand(workspace, positional, options)
   if (action === 'bind') return bindSession(engine, workspace, adapter, session, requirePositional(positional, 1, 'task'))
   if (action === 'unbind') return unbindSession(workspace, adapter, session)
   const file = sessionFile(workspace, adapter, session)
   const saved = await readJson(file)
   invariant(saved, '会话尚未绑定任务。', 'HOOK_SESSION_UNBOUND')
+  invariant(saved.role !== 'coordinator', '总控请使用 hooks batch 子命令。', 'HOOK_BINDING_CONFLICT')
   if (action === 'context') return { context: taskContext(await readBoundTask(engine, workspace, saved.task_id)) }
   if (action === 'continuation') {
     return withLock(workspace.root, file, async () => {
       const current = await readJson(file)
       invariant(current?.task_id === saved.task_id, '会话绑定已变化。', 'HOOK_BINDING_CONFLICT')
       const loaded = await readBoundTask(engine, workspace, current.task_id)
+      if (positional[1] === 'enable') {
+        const overridden = new Set(optionValues(options, 'repository').map((spec) => String(spec).split('=')[0]))
+        const retainedExternal = Object.fromEntries(Object.entries(current.continuation?.repositories ?? {})
+          .filter(([id, directory]) => !overridden.has(id) && !inside(workspace.root, directory)))
+        await validateRepositoryPaths(workspace, retainedExternal)
+      }
       const result = await configureContinuation(workspace, loaded, current, session, requirePositional(positional, 1, '续跑操作'), options)
       if (positional[1] !== 'status') await atomicJson(file, current)
       return result
@@ -149,7 +159,12 @@ export async function hooksCommand(engine, positional, options, environment = {}
       const current = await readJson(file)
       invariant(current?.task_id === taskId, '会话绑定已变化。', 'HOOK_BINDING_CONFLICT')
       const { state } = await readBoundTask(engine, workspace, taskId)
-      const repositories = repositoryPaths(workspace, state, optionValues(options, 'repository').map(String))
+      const specs = optionValues(options, 'repository').map(String)
+      const repositories = repositoryPaths(workspace, state, specs)
+      await validateRepositoryPaths(workspace, Object.fromEntries(specs.map((spec) => {
+        const id = spec.slice(0, spec.indexOf('='))
+        return [id, repositories[id]]
+      })))
       const hashes = await fingerprints(workspace, repositories)
       invariant(Object.values(hashes).every((item) => item.complete), '部分仓库摘要不完整；检查仓库根目录、未跟踪文件和 --repository 覆盖。', 'HOOK_SNAPSHOT_INCOMPLETE')
       current.snapshots ??= {}

@@ -14,6 +14,7 @@ import { bindSession, sessionFile } from '../src/hooks/context.js'
 import { guardStateFiles } from '../src/hooks/policy.js'
 import { manageHooks } from '../src/hooks/install.js'
 import { readJson, withLock } from '../src/hooks/storage.js'
+import { fingerprints, validateRepositoryPaths } from '../src/hooks/evidence.js'
 
 const exec = promisify(execFile)
 async function fixture(t) {
@@ -308,4 +309,91 @@ test('实际 worktree 覆盖路径被保存并用于后续摘要检查', async (
   await fs.writeFile(path.join(root, '.worktrees', 'task', 'web', 'file.txt'), 'changed')
   assert.match((await dispatchHook(engine, workspace, event('Stop'))).systemMessage, /web/)
   await assert.rejects(hooksCommand(engine, ['snapshot', 'HOOK-1'], { workspace: root, session: 'session-a', label: 'test', repository: ['web=../outside'] }), { code: 'HOOK_REPOSITORY_INVALID' })
+})
+
+async function externalWorktree(t) {
+  const f = await fixture(t)
+  for (const id of ['web', 'api']) {
+    const source = f.workspace.repositories[id]
+    await exec('git', ['init', '-q', source])
+    await fs.writeFile(path.join(source, 'file.txt'), 'initial')
+    await exec('git', ['-C', source, 'add', '.'])
+    await exec('git', ['-C', source, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'initial'])
+  }
+  const outside = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'harness-external-')))
+  t.after(() => fs.rm(outside, { recursive: true, force: true }))
+  const directory = path.join(outside, '中文 worktree')
+  const source = f.workspace.repositories.web
+  await exec('git', ['-C', source, 'worktree', 'add', '--detach', directory, 'HEAD'])
+  await bindSession(f.engine, f.workspace, 'codex', 'session-a', 'HOOK-1')
+  const options = { workspace: f.root, session: 'session-a', label: 'review', repository: [`web=${directory}`] }
+  return { ...f, outside, directory, source, options, file: sessionFile(f.workspace, 'codex', 'session-a') }
+}
+
+test('外部同源已登记 linked worktree 的真实路径可建立摘要，后续变化重新观测', async (t) => {
+  const f = await externalWorktree(t)
+  await hooksCommand(f.engine, ['snapshot', 'HOOK-1'], f.options)
+  const saved = await readJson(f.file)
+  assert.equal(saved.snapshots.review.repositories.web, f.directory)
+  assert.equal(saved.snapshots.review.fingerprints.web.complete, true)
+  const before = saved.snapshots.review.fingerprints.web.sha256
+  await fs.writeFile(path.join(f.source, 'file.txt'), 'unrelated original checkout')
+  assert.ok(!(await dispatchHook(f.engine, f.workspace, event('Stop'))).systemMessage?.includes('代码摘要已变化'))
+  await fs.writeFile(path.join(f.directory, 'file.txt'), 'actual worktree update')
+  assert.match((await dispatchHook(f.engine, f.workspace, event('Stop'))).systemMessage, /review 代码摘要已变化.*web/)
+  await hooksCommand(f.engine, ['snapshot', 'HOOK-1'], f.options)
+  assert.notEqual((await readJson(f.file)).snapshots.review.fingerprints.web.sha256, before)
+  await fs.writeFile(path.join(f.directory, 'untracked.txt'), 'untracked')
+  await exec('git', ['-C', f.directory, 'add', 'file.txt'])
+  assert.match((await dispatchHook(f.engine, f.workspace, event('Stop'))).systemMessage, /review 代码摘要已变化.*web/)
+})
+
+test('外部独立clone、其他源仓库、子目录、伪造登记和符号链接被拒绝且不改快照', async (t) => {
+  const f = await externalWorktree(t)
+  await hooksCommand(f.engine, ['snapshot', 'HOOK-1'], f.options)
+  const original = await fs.readFile(f.file, 'utf8')
+  const clone = path.join(f.outside, 'independent-clone')
+  await exec('git', ['clone', '-q', f.source, clone])
+  // Same remote URL is deliberately insufficient: it is still an independent clone.
+  await exec('git', ['-C', f.source, 'remote', 'add', 'origin', 'https://example.invalid/repo.git'])
+  await exec('git', ['-C', clone, 'remote', 'set-url', 'origin', 'https://example.invalid/repo.git'])
+  const other = path.join(f.outside, 'other-repository')
+  await exec('git', ['-C', f.workspace.repositories.api, 'worktree', 'add', '--detach', other, 'HEAD'])
+  const forged = path.join(f.outside, 'forged')
+  await fs.mkdir(forged)
+  await fs.copyFile(path.join(f.directory, '.git'), path.join(forged, '.git'))
+  await fs.mkdir(path.join(f.directory, 'subdir'))
+  const insideAlias = path.join(f.root, 'escaping-alias')
+  const outsideAlias = path.join(f.outside, 'alias')
+  await fs.symlink(f.directory, insideAlias)
+  await fs.symlink(f.directory, outsideAlias)
+  for (const directory of [clone, other, forged, path.join(f.directory, 'subdir'), insideAlias, outsideAlias]) {
+    await assert.rejects(hooksCommand(f.engine, ['snapshot', 'HOOK-1'], {
+      ...f.options, repository: [`web=${directory}`],
+    }), { code: 'HOOK_REPOSITORY_INVALID' })
+    assert.equal(await fs.readFile(f.file, 'utf8'), original)
+  }
+  await assert.rejects(validateRepositoryPaths(f.workspace, { unknown: f.directory }), { code: 'HOOK_REPOSITORY_INVALID' })
+})
+
+test('登记反向指针被篡改或失效后，旧快照与每次指纹均不再信任', async (t) => {
+  const f = await externalWorktree(t)
+  await hooksCommand(f.engine, ['snapshot', 'HOOK-1'], f.options)
+  const gitdir = path.resolve(f.directory, (await exec('git', ['-C', f.directory, 'rev-parse', '--git-dir'])).stdout.trim())
+  const pointer = path.join(gitdir, 'gitdir')
+  const original = await fs.readFile(pointer)
+  try {
+    await fs.writeFile(pointer, `${path.join(f.outside, 'forged', '.git')}\n`)
+    await assert.rejects(validateRepositoryPaths(f.workspace, { web: f.directory }), { code: 'HOOK_REPOSITORY_INVALID' })
+    assert.equal((await fingerprints(f.workspace, { web: f.directory })).web.complete, false)
+    assert.match((await dispatchHook(f.engine, f.workspace, event('Stop'))).systemMessage, /review 代码摘要已变化或无法核验.*web/)
+    await assert.rejects(hooksCommand(f.engine, ['snapshot', 'HOOK-1'], f.options), { code: 'HOOK_REPOSITORY_INVALID' })
+    await fs.writeFile(pointer, original)
+    assert.equal((await fingerprints(f.workspace, { web: f.directory })).web.complete, true)
+    await fs.rename(gitdir, `${gitdir}.missing`)
+    try {
+      assert.equal((await fingerprints(f.workspace, { web: f.directory })).web.complete, false)
+      await assert.rejects(hooksCommand(f.engine, ['snapshot', 'HOOK-1'], f.options), { code: 'HOOK_REPOSITORY_INVALID' })
+    } finally { await fs.rename(`${gitdir}.missing`, gitdir) }
+  } finally { await fs.writeFile(pointer, original) }
 })

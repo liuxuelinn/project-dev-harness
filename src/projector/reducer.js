@@ -1,3 +1,4 @@
+import { migrateProfileState, profileMigrationChanged } from './profile-migration.js'
 import { HarnessError, invariant } from '../errors.js'
 
 function initialState(taskId) {
@@ -109,6 +110,13 @@ function applyEvent(state, event) {
         ...(payload.path ? { path: payload.path } : {}),
         bound_at: event.occurred_at,
       }
+      break
+    }
+    case 'profile.migrated': {
+      invariant(event.actor === 'user', '阶段迁移必须由用户明确授权。', 'EVENT_DOMAIN_INVALID')
+      const migrated = migrateProfileState(state, payload)
+      invariant(profileMigrationChanged(state, migrated), '任务阶段没有变化。', 'EVENT_DOMAIN_INVALID')
+      Object.assign(state, migrated)
       break
     }
     case 'profile.selected': {

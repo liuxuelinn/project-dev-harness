@@ -286,6 +286,67 @@ test('重复 enable 应更新实际 worktree，保持预算和无进展计数，
   assert.equal((await readJson(f.file)).continuation.no_progress, 1)
 })
 
+async function externalContinuation(t) {
+  const f = await fixture(t)
+  await gitRepository(f.workspace.repositories.web)
+  const outside = await fs.realpath(await fs.mkdtemp(path.join(path.dirname(f.root), 'external-continuation-')))
+  t.after(() => fs.rm(outside, { recursive: true, force: true }))
+  const directory = path.join(outside, '中文 worktree')
+  await exec('git', ['-C', f.workspace.repositories.web, 'worktree', 'add', '--detach', directory, 'HEAD'])
+  return { ...f, outside, directory }
+}
+
+test('外部同源工作树续跑保留预算，观测真实内容且不回退共享checkout', async (t) => {
+  const f = await externalContinuation(t)
+  await dispatchHook(f.engine, f.workspace, stop('before-external'))
+  const previous = (await readJson(f.file)).continuation
+  await hooksCommand(f.engine, ['continuation', 'enable'], { ...f.options, repository: [`web=${f.directory}`] })
+  const after = (await readJson(f.file)).continuation
+  assert.equal(after.repositories.web, f.directory)
+  assert.equal(after.continued, previous.continued)
+  assert.equal(after.no_progress, previous.no_progress)
+  assert.equal(after.limit, previous.limit)
+  await hooksCommand(f.engine, ['continuation', 'enable'], f.options)
+  assert.equal((await readJson(f.file)).continuation.repositories.web, f.directory)
+  await fs.writeFile(path.join(f.directory, 'file.txt'), 'unstaged update')
+  assert.equal((await dispatchHook(f.engine, f.workspace, stop('external-unstaged'))).decision, 'block')
+  assert.equal((await readJson(f.file)).continuation.no_progress, 0)
+  await fs.writeFile(path.join(f.workspace.repositories.web, 'file.txt'), 'original checkout only')
+  await dispatchHook(f.engine, f.workspace, stop('original-only'))
+  assert.equal((await readJson(f.file)).continuation.no_progress, 1)
+  await exec('git', ['-C', f.directory, 'add', 'file.txt'])
+  await dispatchHook(f.engine, f.workspace, stop('external-staged'))
+  assert.equal((await readJson(f.file)).continuation.no_progress, 0)
+  await exec('git', ['-C', f.directory, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'worktree commit'])
+  await dispatchHook(f.engine, f.workspace, stop('external-head'))
+  assert.equal((await readJson(f.file)).continuation.no_progress, 0)
+  await fs.writeFile(path.join(f.directory, 'new.txt'), 'untracked update')
+  await dispatchHook(f.engine, f.workspace, stop('external-untracked'))
+  assert.equal((await readJson(f.file)).continuation.no_progress, 0)
+})
+
+test('外部续跑登记失效后拒绝显式及保留路径重启，后续观测不伪造进展', async (t) => {
+  const f = await externalContinuation(t)
+  await hooksCommand(f.engine, ['continuation', 'enable'], { ...f.options, repository: [`web=${f.directory}`] })
+  const admin = path.resolve(f.directory, (await exec('git', ['-C', f.directory, 'rev-parse', '--git-dir'])).stdout.trim())
+  const pointer = path.join(admin, 'gitdir')
+  const before = await fs.readFile(pointer)
+  const saved = await fs.readFile(f.file, 'utf8')
+  const reliable = (await readJson(f.file)).continuation.last_progress_snapshot.repositories.web
+  try {
+    await fs.writeFile(pointer, `${path.join(f.outside, 'forged', '.git')}\n`)
+    for (const options of [f.options, { ...f.options, repository: [`web=${f.directory}`] }]) {
+      await assert.rejects(hooksCommand(f.engine, ['continuation', 'enable'], options), { code: 'HOOK_REPOSITORY_INVALID' })
+      assert.equal(await fs.readFile(f.file, 'utf8'), saved)
+    }
+    await fs.writeFile(path.join(f.workspace.repositories.web, 'file.txt'), 'must not count original changes')
+    await dispatchHook(f.engine, f.workspace, stop('invalid-external'))
+    const after = (await readJson(f.file)).continuation
+    assert.equal(after.no_progress, 1)
+    assert.deepEqual(after.last_progress_snapshot.repositories.web, reliable)
+  } finally { await fs.writeFile(pointer, before) }
+})
+
 test('文档读取失败和原内容恢复不算新进展，不刷新无进展预算', async (t) => {
   const f = await fixture(t)
   const { state } = await readBoundTask(f.engine, f.workspace, 'CONT-1')

@@ -1,9 +1,13 @@
 ---
 name: project-development-orchestrator
 metadata:
-  version: 0.9.3
+  version: 0.10.0
 description: 按 Project Dev Harness 的 Workspace、Preset 和任务状态初始化、恢复、编排与监督项目研发任务。用户要求开始、继续、恢复或完成一个受 Harness 管理的需求开发、Bug 修复、热修复、代码审查、测试交付或完整研发流程时使用；读取 task.yaml 和 Preset Skill Map 确定当前阶段，结合当前可用 Skills 与仓库内审查规范执行工作，并通过 dev-harness 记录事件和校验门禁。
 ---
+
+## 总控协调门禁
+
+多任务总控使用parallel-development-coordinator的批次绑定与Stop门禁，不绑定某个业务任务；用户回复后重新判断等待是否仍成立。故障分析、推荐和确认闭环按[统一恢复规则](references/recovery-policy.md)，不以技术失败或解释性答复代替具体下一步。
 
 ## 负责人自治与状态归属
 
@@ -22,6 +26,12 @@ description: 按 Project Dev Harness 的 Workspace、Preset 和任务状态初�
 3. 确认 `adapter.type` 为 `codex`。
 4. 运行 `preset-status`，确认当前 Preset 可加载。
 5. 优先使用当前任务绑定 Preset 的 Skill Map 指定技能；只使用当前会话已列出的全局 Skills。`review-config` 返回的所有审查 Skill（Workspace 配置、本地仓库或 Preset 默认）属于受控来源，按审查章节读取或核对可用性。指定技能不可用时统一执行以下缺失处理规则，不能静默改为手动流程：先排查当前会话清单、Skill 根目录、项目 Skill 链接、Workspace 配置和仓库本地来源；找到技能源码后在现有权限内按正常安装/恢复方式启用并重试。源码找不到、安装/恢复失败或需要额外权限时，说明原因和建议，核验是否已有真实用户明确授权在当前事项、范围及限制内采用等价手动流程；已有且有效则直接复用并说明，不重复确认。没有覆盖当前替代方式的明确授权时，受影响路径等待用户决定，只有用户明确确认后才执行等价手动流程；额外工具或系统权限仍须独立满足。本规则不新增 Preset 审批项，也不改变阶段门禁。
+
+## 批次启动授权的复用
+
+多任务派发时核验真实用户已确认的启动授权：本批总控↔已登记负责人双向消息，以及各自任务流程文档创建/更新。负责人读取必要授权原文摘录、源聊天/消息或可定位答复、批次/任务/路径和有效期，不把总控自述当作用户授权；有同范围有效许可时不逐次询问发报告或文档落盘。只缺某项时补问缺项，旧批次不凭新技能获得权限。
+
+文档维护许可不代替初次需求/方案、Schema或阶段跳过批准。初次S2及真实目标/行为/范围变化按实际契约确认；同一已批需求内的必要修复和内部实现调整由负责人自主推进，不因文档换版、兼容内部接口参数或复发而反复`require-approval plan`。读取当前可用requirement-implementation-plan的`references/approval-boundary.md`分流，记录原批准、内部变更范围及新哈希，不声称用户逐字重审。保持Preset、阶段、真实外部权限和工具安全门禁；技能更新本身不授予旧任务新权限。
 
 ## 文档落点与技能交接
 
@@ -57,9 +67,34 @@ node <runtime-home>/bin/dev-harness.mjs preset-status <task-id> --workspace <wor
 
 `preset_valid` 为 false 时不得推进。任务尚未绑定时，只有用户明确同意后才能执行 `bind-preset --actor user`；指纹变化时，只有用户明确同意后才能执行 `migrate-preset --actor user --note <reason>`。
 
+### 当前聊天接入与自动续跑（初始化、恢复均执行）
+
+完成新任务 `init`，或读取已有任务的 `status` / `preset-status` 后，在开始阶段工作前完成以下接入。全局 Hook 已安装、已信任，或任务已创建，都不能替代本会话绑定和续跑登记；不要只口头表示“会继续”。
+
+1. 确认本聊天正在处理的任务 ID，并取得 Hook 提供或当前进程环境明确提供的真实会话 ID（如 `CODEX_SESSION_ID`）。不要猜测 ID、借用其他聊天或父会话绑定，也不要仅因 Hook 候选提示新建任务。当前请求仅为分析、评审或技能维护时，不自动扩大为完整研发任务。
+2. 执行 `hooks bind <task-id> --session <session-id> --workspace <workspace-root>`，再执行 `hooks context --session <session-id> --workspace <workspace-root> --json`，核对任务、实际阶段契约和 Preset。同任务绑定可幂等复用；发现已绑定其他任务时，先核实当前聊天的真实任务切换指令，只在范围明确时解绑旧任务并绑定新任务。
+3. 依据本次用户指令及仍有效的持久授权确定可推进的阶段终点与可定位来源。授权覆盖持续推进时，由负责人直接登记，不要求用户重复打开设置或再次批准相同范围；不能从任务未完成、Hook 已启用、局部确认或单纯保存文档推断开发、发布等额外授权。
+4. 在已有授权范围内执行：
+
+   ```bash
+   node <runtime-home>/bin/dev-harness.mjs hooks continuation enable \
+     --session <session-id> --workspace <workspace-root> \
+     --through-stage <已授权的当前或后续已选阶段> \
+     --authorization <简短可定位的真实授权来源与范围>
+   node <runtime-home>/bin/dev-harness.mjs hooks continuation status \
+     --session <session-id> --workspace <workspace-root> --json
+   ```
+
+5. 核对返回的任务 ID、`continuation.mode=enabled` 和 `through_stage` 与本次任务及授权一致，再称自动续跑已登记。CLI 报错或状态不符时按统一恢复规则处理，不能当作成功。该检查不证明真实 Stop 已触发或应用已信任 Hook；缺少真实会话 ID或授权终点时仅处理缺口，不自行生成凭据或扩大范围。没有剩余已授权工作时不启用，有旧登记则按实际原因暂停。
+6. 每次恢复聊天或收到新的真实用户输入后，重新读取任务状态、`hooks context` 及 `continuation status`，核对新输入对任务和授权的影响。新输入会暂停旧续跑；仍有已授权工作时重新 `enable` 并读回状态。普通续跑保持既有计数和预算，不用重复登记重置预算；契约失配、阶段门禁、用户中断和额度限制按实际原因处理，不绕过。
+7. 确需用户输入或审批时，在提问前执行 `hooks continuation wait --session <session-id> --workspace <workspace-root> --reason <实际等待原因>`；收到决定后按上一步恢复。用户暂停、取消或本次授权范围完成时执行 `hooks continuation pause --session <session-id> --workspace <workspace-root> --reason <实际原因>`。范围结束不等于整个任务完成；两类命令均不替代任务审批、阻塞、证据及阶段事件。
+
+接入仅保存会话绑定和已有授权，不自动批准、跳过或完成阶段，不补写历史通过事实。CLI `init` 本身仍只初始化任务，负责人负责串联上述步骤；只存在配置检查结果时，报告“配置完整”，不能报告“已实际自动续跑”。
+
 ## 阶段循环
 
 1. 读取 `current_stage`、阶段状态、审批、阻塞项和缺失证据。
+   初始化或恢复、以及新用户输入后的首次推进，先完成上文聊天接入和续跑状态核验；暂停受影响路径时同步登记实际 wait/pause 原因。
 2. 运行 `stage-contract <current-stage> --task <task-id> --json` 获取合并后的阶段说明、建议 Skills、结构化 `outputs`、审批契约和证据定义；需要核对源配置时读取任务绑定 Preset Manifest 指向的 `skill_map_file` 与 `evidence_catalog_file`。不得从自然语言 `instructions` 推断证据 ID。
 3. 用户明确确认跳过当前阶段时，可在解决该阶段阻塞项、待审批和未决写入后执行 `skip-stage --actor user --confirm-skip --reason <reason>`；必须同时具备用户 actor 和显式确认开关，不能由 agent 或自然语言推断代替。原型阶段另按 S3 前置评估规则允许负责人使用 `--actor agent:codex --auto-skip --assessment ...` 自动跳过。当前 Runtime 对所有已选阶段统一开放这种运行时跳过，旧 Preset 的 `allow_user_skip` 仅保留兼容字段，不再作为额外限制。CLI 会在 `stage.skipped` 事件中记录用户确认或自动评估事实。画像预先未选择的阶段仍按画像事实记录，不代表用户临时确认。
 4. 用户明确要求撤销已登记的运行时跳过时，执行 `unskip-stage <task> <stage> --actor user --confirm-skip --reason <reason>`。如果该阶段之后已有已完成阶段，默认拒绝；只有用户同时明确确认撤销这些已完成阶段，才可追加 `--confirm-revoke-completed`。CLI 必须记录被撤销的阶段，将它们的旧产物和检查标记为失效，并将后置审批标记为需重新申请；阶段重新完成后才重新产生待审批项，避免复用旧证据或保留非线性历史。
@@ -128,6 +163,15 @@ skip-stage <task> S3 --actor agent:codex --auto-skip \
 - 无 UI 影响的后端任务应有可核实的不适用依据；缺浏览器、设备或截图属于未验证。新 Preset 中界面检查可登记“不适用判定完成”，但 summary 和报告必须明确 applicability=not_applicable、依据且没有视觉通过计数；不是伪报做过测试。
 - S7A 发生代码/需求变化时复验受影响用例；原证据只在修订和影响范围核对后复用。旧阶段不回填或改写历史通过事实。
 
+## 主流程先行与全量去重（3.4.0）
+
+只对实际绑定契约包含S6M的任务执行新增阶段与审批；旧Preset不注入证据、审批或改写历史，不自动迁移。
+
+- S6 在同一份全量用例内按稳定ID标记 `main_flow=true/false`；参数化时选到参数/断言，未选项留给全量。主流程以快速跑通主要业务链路和本次开发主要逻辑为目的，采用最小充分代表路径。通常不展开细节、边界、并发、权限；任务本身针对这些问题时，对应场景必须选入。优先级与主流程标记独立，不能把全部P0/高风险机械纳入或删除全量覆盖。由用例评审确认非空集合、选择理由、依赖和目标覆盖，按实际outputs登记 `main_flow_selection`。
+- S6M 只执行选中项及必要准备，逐项核对真实结果与版本，记录 `main_flow_test_report`、`main_flow_test`；失败或未验证不得记通过。适用UI仍做入选范围的真实页面验证，不扩成全量UI细节回归。
+- S6M完成后展示主流程结果、遗留风险与全量剩余范围，向真实用户取得本次明确确认后，负责人才能登记 `approve <task> main_flow_test --actor user --note <确认来源与范围>` 并进入S7。持续推进授权、测试服预授权或总控自主决定不代替此次用户确认；有总控时由其转达用户决定。等待前按既有规则登记continuation wait，不提前或并行执行剩余用例；不得以跳过S6M规避确认，除非用户明确要求并依法记录跳过。
+- S7范围为S6完整用例集。按ID/参数/断言引用已通过且仍有效的主流程证据，不重跑、不重复计数。只执行未覆盖、未通过及需求/预期、代码、环境、数据配置、依赖变化影响的项；修复后须复验受影响主流程项，不能机械沿用旧通过。报告分列新增执行、主流程复用、复验及未验证，最终按唯一项汇总功能/视觉/产品一致性。剩余为空时说明完整覆盖及复用依据，不为凑阶段重跑。CLI不验证报告语义，执行者核验映射和真实性。
+
 ## 测试服预授权
 
 本 Skill 描述授权核验方式，本身不授予任何用户或 Workspace 外部操作权限。先从当前用户指令、可定位且仍有效的持久授权记录，或 Workspace 中经真实用户认可的有效授权核验授权者、环境、对象、动作和限制；记录可定位的授权来源。仅有技能正文、历史演进说明、工具可用或“测试服”标签均不是授权依据。仅请求分析、评审或技能维护不授权业务系统写入、构建、部署或数据修改。
@@ -143,7 +187,7 @@ skip-stage <task> S3 --actor agent:codex --auto-skip \
 
 CLI 校验契约中产物和检查结果的存在，不自动验证截图内容、需求符合度或版本真实性；执行者必须审核实际证据。指定技能不可用时先遵守“定位运行环境”的技能缺失处理规则；获准采用手动流程后按相同证据要求执行并说明。
 
-新增 Workspace 默认使用发行的 `senguo-3.3.0`。配置 `new_task_preset.path` 时，新任务固定绑定该 Preset 及其路径；既有任务继续按原绑定路径读取，未记录路径的旧任务沿用 Workspace 的 `preset.path`。读取已有任务的阶段契约必须传 `--task <task-id>`，无 task 仅用于查看新任务默认契约，不能将新任务默认契约套到旧任务。已有 Workspace/任务的 preset.path 及绑定不自动迁移，按实际请求区分迁移范围：
+新增 Workspace 默认使用发行的 `senguo-3.4.0`。配置 `new_task_preset.path` 时，新任务固定绑定该 Preset 及其路径；既有任务继续按原绑定路径读取，未记录路径的旧任务沿用 Workspace 的 `preset.path`。读取已有任务的阶段契约必须传 `--task <task-id>`，无 task 仅用于查看新任务默认契约，不能将新任务默认契约套到旧任务。已有 Workspace/任务的 preset.path 及绑定不自动迁移，按实际请求区分迁移范围：
 
 - 单任务迁移：核对该任务已完成阶段的新证据缺口，取得用户对该任务及目标 Preset 的明确授权后，执行 `migrate-preset <task-id> --preset <target-path> --actor user --note <reason>`。不修改 Workspace 路径，不要求其他任务一并迁移。
 - 修改共享回退路径：只有请求确实包含修改 Workspace 的 `preset.path` 时，先盘点实际依赖该回退路径的未固定绑定路径任务，以及默认配置受到影响的新任务。已有固定绑定路径的任务继续使用自己的路径，不因同处一个 Workspace 就纳入迁移。向用户说明实际影响和新证据缺口，仅在获得对应范围授权且受影响任务可安全处理后修改配置，并为需要迁移的任务逐个登记；某受影响任务无法合法补齐时，保留共享回退路径并报告，不扩大授权范围。
@@ -162,8 +206,10 @@ CLI 校验契约中产物和检查结果的存在，不自动验证截图内容�
 
 ## 审批与安全
 
+内部方案版本或哈希变化不撤销已批准业务目标。先核对实际变更边界，再决定是否重开审批；不能先机械制造pending，再让用户为技术恢复逐次批准。
+
 - `approve ... --actor user` 必须有真实用户明确决定，或真实用户明确委托覆盖的总控确认；由负责人操作并在 note 写明真实授权者、授权来源、范围和版本，不能声称用户刚作出逐项批准。测试服预授权不覆盖数据库 Schema、生产或预发操作等特殊权限边界。
-- S2 `plan` 审批按上文实际阶段契约分流：只有该审批项 `requires_full_content_confirmation: true` 时才要求 `--confirm-content`，且须完整展示并获得用户对两份文档全文无误的明确确认，不能用局部确认或摘要代替；旧契约未启用此标志时保留其原有审批要求。
+- 初次S2或越过已批需求边界的`plan`审批按实际契约执行：`requires_full_content_confirmation: true`时完整展示并取得对应全文决定。已批目标内必要修复/内部迭代不主动重开该审批，更新方案、影响分析和证据即可。旧规则误开pending时，先核验真实当前指令或明确委托，经合法CLI记清授权范围及确认来源后恢复；不冒称用户逐字确认内部新版，不手改事件/投影或迁移Preset。CLI若没有合适的授权复用通道，只报告具体能力缺口，不能借技术困难再次泛问“是否继续修复”。
 - 用户仅委托总控审批时，负责人须先取得当前事项/版本的明确总控决定，不能仅凭负责人自治或 Harness 写入权自行代替该决定。
 - Preset 事件、审批事件不能替代生产数据、破坏性操作、数据库 Schema 变更或其他未获授权的外部系统操作授权。经上文核验的真实测试服预授权范围内，登录、构建、部署、业务数据和单据操作可以直接执行并如实记录结果；本 Skill 的动作列表不能充当授权来源。
 - 事件只记录已经发生的事实、摘要、相对路径、URL 和检查结果。
