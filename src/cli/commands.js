@@ -6,6 +6,7 @@ import { HarnessError, invariant } from '../errors.js'
 import { createEvent } from '../events/event.js'
 import { projectEvents } from '../projector/reducer.js'
 import {
+  assertApprovalsConsistent,
   assertCanApprove,
   assertCanBlockStage,
   assertCanCompleteStage,
@@ -17,8 +18,10 @@ import {
   assertCanUnskipStage,
   assertCanStartStage,
   assertCanUnblock,
+  assertDownstreamEvidenceFreshAfterReapproval,
   assertEvidenceCurrent,
   assertPresetCurrent,
+  canAutoSkipLegacyPrototypeStage,
   presetMatches,
 } from '../workflow/gates.js'
 import {
@@ -32,13 +35,20 @@ import {
 import { assertTaskId, resolveInside, safeDocumentDirectoryName, taskPaths } from '../workspace/paths.js'
 import { actorOption, requireOption, requirePositional } from './args.js'
 import { resolveReviewConfiguration } from '../workflow/review.js'
+import { verifyJointReviewGate, verifyReviewCleanGate } from '../workflow/review-gate.js'
+import { verifyVisualAcceptanceGate } from '../workflow/visual-acceptance-gate.js'
+import { assertCanAutoApprove } from '../workflow/auto-gate.js'
 import {
   assertArtifactFiles,
+  assertCheckContentCurrent,
   assertCompletedArtifactFiles,
+  assertCompletedCheckContentCurrent,
   assertGrantedApprovalContentCurrent,
   assertRequiredApprovalContentCurrent,
   approvalContentArtifacts,
+  checkContentArtifacts,
   createApprovalContentConfirmation,
+  createCheckContentBinding,
 } from '../workflow/artifact-files.js'
 
 async function mutateBoundTask(context, taskId, buildEvents) {
@@ -169,6 +179,7 @@ export async function startStageCommand(context, positional, options) {
   return (await mutateBoundTask(context, taskId, async (state) => {
     assertCanStartStage(context.config, state, stage)
     await assertCompletedArtifactFiles(context.config, context.workspace, state)
+    await assertCompletedCheckContentCurrent(context.config, context.workspace, state)
     await assertRequiredApprovalContentCurrent(context.config, context.workspace, state, stage)
     return [createEvent({ taskId, actor: actorOption(options), type: 'stage.started', payload: { stage } })]
   })).state
@@ -179,7 +190,9 @@ export async function completeStageCommand(context, positional, options) {
   const stage = requirePositional(positional, 1, 'stage')
   return (await mutateBoundTask(context, taskId, async (state, events) => {
     assertCanCompleteStage(context.config, state, stage)
+    assertDownstreamEvidenceFreshAfterReapproval(context.config, state, stage)
     await assertArtifactFiles(context.config, context.workspace, state, [stage])
+    await assertCheckContentCurrent(context.config, context.workspace, state, [stage])
     await assertRequiredApprovalContentCurrent(context.config, context.workspace, state, stage)
     const actor = actorOption(options)
     const completion = createEvent({ taskId, actor, type: 'stage.completed', payload: { stage } })
@@ -216,7 +229,6 @@ export async function skipStageCommand(context, positional, options) {
   const assessment = options.assessment ? String(options.assessment) : null
   if (autoSkipPrototype) {
     invariant(actor === 'agent:codex', '自动跳过原型阶段必须使用 --actor agent:codex。', 'STAGE_AUTO_SKIP_ACTOR_REQUIRED')
-    invariant(stage === 'S3', '自动跳过规则只适用于原型阶段 S3。', 'STAGE_AUTO_SKIP_STAGE_INVALID')
     invariant(['no-ui-change', 'simple-existing-layout'].includes(assessment),
       '自动跳过原型阶段必须使用 --assessment no-ui-change 或 simple-existing-layout。',
       'STAGE_AUTO_SKIP_ASSESSMENT_REQUIRED')
@@ -224,9 +236,16 @@ export async function skipStageCommand(context, positional, options) {
     invariant(actor === 'user', '跳过阶段必须由用户明确确认，并传入 --actor user。', 'STAGE_SKIP_ACTOR_REQUIRED')
     invariant(options['confirm-skip'] === true, '跳过阶段必须显式传入 --confirm-skip。', 'STAGE_SKIP_CONFIRMATION_REQUIRED')
   }
-  return (await mutateBoundTask(context, taskId, (state) => {
+  return (await mutateBoundTask(context, taskId, (state, events) => {
+    if (autoSkipPrototype) {
+      invariant(
+        canAutoSkipLegacyPrototypeStage(state, stage, context.config),
+        '自动跳过规则仅适用于旧版原型阶段 S3；4.x 请通过任务画像控制原型阶段，或由用户显式确认跳过。',
+        'STAGE_AUTO_SKIP_STAGE_INVALID',
+      )
+    }
     assertCanSkipStage(context.config, state, stage, actor, { autoSkipPrototype })
-    return [createEvent({
+    const additions = [createEvent({
       taskId,
       actor,
       type: 'stage.skipped',
@@ -241,6 +260,13 @@ export async function skipStageCommand(context, positional, options) {
             : {}),
       },
     })]
+    const afterSkip = projectEvents([...events, ...additions], taskId)
+    if (afterSkip.current_stage !== null) return additions
+    assertCanCompleteTask(afterSkip)
+    return [
+      ...additions,
+      createEvent({ taskId, actor, type: 'task.completed', payload: {} }),
+    ]
   })).state
 }
 
@@ -342,20 +368,30 @@ export async function approveCommand(context, positional, options) {
   const actor = actorOption(options)
   const approval = context.config.evidenceCatalog.approvals[name]
   invariant(approval, `审批项 ${name} 未在 Evidence Catalog 中定义。`, 'APPROVAL_UNKNOWN')
-  invariant(actor === approval.actor, `审批 ${name} 必须显式使用 --actor ${approval.actor}。`, 'APPROVAL_ACTOR_REQUIRED')
+  const isAutoGate = actor === 'policy:auto_gate'
+  if (!isAutoGate) {
+    invariant(actor === approval.actor, `审批 ${name} 必须显式使用 --actor ${approval.actor}。`, 'APPROVAL_ACTOR_REQUIRED')
+  }
   const contentArtifacts = approvalContentArtifacts(context.config, name)
-  if (contentArtifacts.length > 0) {
+  if (!isAutoGate && contentArtifacts.length > 0) {
     invariant(options['confirm-content'] === true,
-      `${name} 必须在完整展示并确认需求说明和实现方案后，显式传入 --confirm-content。`,
+      `${name} 必须在展示并取得用户对绑定产物内容的明确确认后，显式传入 --confirm-content。`,
       'APPROVAL_CONTENT_CONFIRMATION_REQUIRED')
   }
-  return (await mutateBoundTask(context, taskId, (state) => {
+  return (await mutateBoundTask(context, taskId, async (state) => {
     assertCanApprove(context.config, state, name)
-    return createApprovalEvent(context, taskId, state, name, actor, options, contentArtifacts)
+    const owner = context.config.stages.find((stage) => (stage.approvals_after ?? []).includes(name))
+    if (owner) {
+      await assertCheckContentCurrent(context.config, context.workspace, state, [owner.id])
+    }
+    const autoGateAudit = isAutoGate
+      ? await assertCanAutoApprove(context.config, context.workspace, state, name, options)
+      : null
+    return createApprovalEvent(context, taskId, state, name, actor, options, contentArtifacts, autoGateAudit)
   })).state
 }
 
-async function createApprovalEvent(context, taskId, state, name, actor, options, contentArtifacts) {
+async function createApprovalEvent(context, taskId, state, name, actor, options, contentArtifacts, autoGateAudit = null) {
   const contentConfirmation = contentArtifacts.length > 0
     ? await createApprovalContentConfirmation(context.config, context.workspace, state, name)
     : null
@@ -367,6 +403,7 @@ async function createApprovalEvent(context, taskId, state, name, actor, options,
       name,
       note: options.note ? String(options.note) : null,
       ...(contentConfirmation ? { content_confirmation: contentConfirmation } : {}),
+      ...(autoGateAudit ? { auto_gate: autoGateAudit } : {}),
     },
   })]
 }
@@ -422,13 +459,48 @@ export async function recordCheckCommand(context, positional, options) {
   invariant(['passed', 'failed'].includes(result), '--result 只支持 passed 或 failed。', 'CHECK_RESULT_INVALID')
   let evidence = null
   if (options.evidence) evidence = await ensureArtifactValue(context.workspace, 'path', String(options.evidence))
-  return (await mutateBoundTask(context, taskId, (state) => {
-    assertCanRecordEvidence(context.config, state, stage)
+  return (await mutateBoundTask(context, taskId, async (state) => {
+    const hasContentBinding = checkContentArtifacts(context.config, name).length > 0
+    assertCanRecordEvidence(context.config, state, stage, {
+      allowPendingApprovalRefresh: hasContentBinding,
+      allowReapprovalRefresh: true,
+    })
+    const contentBinding = result === 'passed'
+      ? await createCheckContentBinding(context.config, context.workspace, state, stage, name)
+      : null
+    const reviewGate = name === 'review_clean' && result === 'passed'
+      ? await verifyReviewCleanGate({ taskId, stage, result, options })
+      : null
+    const jointReviewGate = name === 'joint_review' && result === 'passed'
+      ? await verifyJointReviewGate({ workspace: context.workspace, state, taskId, stage, result, options })
+      : null
+    const visualAcceptanceGate = name === 'visual_acceptance' && result === 'passed'
+      ? await verifyVisualAcceptanceGate({
+        config: context.config,
+        workspace: context.workspace,
+        state,
+        stage,
+        name,
+        result,
+        evidence,
+        options,
+      })
+      : null
     return [createEvent({
       taskId,
       actor: actorOption(options),
       type: 'check.recorded',
-      payload: { stage, name, result, evidence, summary: options.summary ? String(options.summary) : null },
+      payload: {
+        stage,
+        name,
+        result,
+        evidence,
+        summary: options.summary ? String(options.summary) : null,
+        ...(contentBinding ? { content_binding: contentBinding } : {}),
+        ...(reviewGate ? { review_gate: reviewGate } : {}),
+        ...(jointReviewGate ? { joint_review_gate: jointReviewGate } : {}),
+        ...(visualAcceptanceGate ? { visual_acceptance_gate: visualAcceptanceGate } : {}),
+      },
     })]
   })).state
 }
@@ -439,7 +511,9 @@ export async function validateCommand(context, positional) {
   invariant(loaded.projectionMatches, 'task.yaml 与 events.jsonl 不一致，请执行 rebuild。', 'PROJECTION_MISMATCH')
   assertPresetCurrent(context.config, loaded.state)
   assertEvidenceCurrent(context.config, loaded.state)
+  assertApprovalsConsistent(context.config, loaded.state)
   await assertCompletedArtifactFiles(context.config, context.workspace, loaded.state)
+  await assertCompletedCheckContentCurrent(context.config, context.workspace, loaded.state)
   await assertGrantedApprovalContentCurrent(context.config, context.workspace, loaded.state)
   return {
     task_id: taskId,
