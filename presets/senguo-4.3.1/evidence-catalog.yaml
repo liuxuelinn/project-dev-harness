@@ -1,0 +1,92 @@
+schema_version: 1
+artifacts:
+  branch:
+    name: 任务分支与独立工作树
+    description: 基于最新 origin/master 创建的任务分支名称及独立工作树路径（`.worktrees/<task-id>/<repo>`）。
+    allowed_kinds:
+      - text
+      - url
+  solution_plan:
+    name: 方案文档
+    description: 合并需求说明、现状调研、改动方案、核心验收场景与 Schema 变更清单的单一文档（任务目录下 方案文档.md）。
+    allowed_kinds:
+      - path
+    file_validation:
+      filename: 方案文档.md
+  prototype_source:
+    name: 原型源码与说明
+    description: 项目原技术栈可运行原型源码路径、启动方式及参考组件复用说明。
+    allowed_kinds:
+      - path
+      - url
+  code_review_report:
+    name: 代码审查报告
+    description: 记录多模型/独立盲审发现、修复与收敛结论的报告。
+    allowed_kinds:
+      - path
+      - url
+  verification_record:
+    name: 验证记录
+    description: 合并精简测试用例、先主后次实测结果、截图与日志证据的统一验证记录（任务目录下 验证记录.md）。
+    allowed_kinds:
+      - path
+    file_validation:
+      filename: 验证记录.md
+  master_mr:
+    name: Master 合并请求
+    description: 面向 master 分支的 WIP 合并请求地址。
+    allowed_kinds:
+      - url
+checks:
+  plan_review:
+    name: 开发前方案评审
+    description: 提交用户定稿前已按 7 大维度完成方案反例评审（高风险/多路线需求通过 plan-review 多模型 + 主模型双轨门禁，低风险完成定向核查），并核实修订至无未解决 P0/P1；summary 记录评审方式、run_id/核查结论与修订情况。
+    content_artifacts:
+      - solution_plan
+  prototype_review:
+    name: 原型浏览器评审
+    description: 原型已在真实浏览器完成关键页面、状态与交互检查。
+  implementation:
+    name: 实现与自检
+    description: 已按方案完成编码、守卫自检及定向单测/静态检查。
+  review_clean:
+    name: 最终复审收敛
+    description: 当前修订的独立干净复审已收敛，无未解决有效问题。
+  test_environment:
+    name: 功能验证闭环（本地或测试服）
+    description: 主流程与核心边界/回归已完成闭环验证并留存证据；默认走本地全栈闭环，仅命中测试服硬触发条件（Schema/迁移、跨服务/异步/外部回调/Podlog、依赖/打包/环境配置变更、无本地后端、或需协作/真机/用户指定）时必发测试服。登记 summary 须标明验证环境（local 或 test-env，走本地免发测试服须显式写明未命中 5 项触发条件），且必须显式声明写库闭环状态：涉及写接口/建单/改单/配置保存/状态流转须执行真实写库闭环并标注 write_loop=executed（附真实单号/ID持久化证据，严禁以“避免污染测试数据”降级为只读验收）；仅纯展示/纯样式/纯只读需求可标注 write_loop=not_applicable。
+  visual_acceptance:
+    name: 视觉与交互验收
+    description: 含前端改动时已在真实浏览器完成交互验收，登记须附 `--evidence <截图路径>` 并写明访问 URL 与结论（其他验证不可替代）；纯后端标明 applicability=not_applicable。
+  joint_review:
+    name: 跨端全链路收口联审
+    description: 自动化测试完成后必经门禁：命中 Tier 1/2（跨仓、改公共接口/组件、涉资金/账务/库存/权限脱敏/状态机、或复用旧页）须调用 iterative-code-review joint-review（2 跳链路地图 + 6 条通用不变量）并传入 `--review-run-id <jrv_...>` 通过双轨校验；确属 Tier 0 单仓纯文案/样式/局部小改时在 summary 标明 applicability=not_applicable（程序核对 ≤1 个改动仓后豁免放行）。
+  product_report_check:
+    name: 方案播报与红框标注校验
+    description: 已按 product-report 生成 product-update.md、完成红框编号标注并通过 check_report.py；hotfix/无播报需求在 summary 标明 applicability=not_applicable。
+  mr_wip_format_check:
+    name: MR 技能执行与 WIP/标题格式读回门禁
+    description: "建/改 MR 前已读取 create-pr/SKILL.md 并通过 scripts/pr-content.mjs 生成标题与正文（严禁手拼 sg pr create）；新建默认已传 --wip（除非用户明确要求 ready），且已通过 sg pr view 读回核对状态为 UNDER_DEV、标题匹配 #YYYYMMDD#任务ID#业务标题【涉及仓库】，并在 summary 记录读回结果。"
+  delivery:
+    name: 交付检查
+    description: 提交状态、增量复审与 master MR 标题/WIP 状态已核验。
+approvals:
+  plan:
+    name: 方案与 Schema 确认
+    description: 方案文档及全部数据库 Schema 变更确认；满足 auto_gate 全部低风险硬条件（0 Schema 变更、涉及仓库 ≤ 2、非高危业务域、0 待确认项且 plan_review 已通过）时允许 policy:auto_gate 自动放行，否则必须由用户明确确认。
+    actor: user
+    content_artifacts:
+      - solution_plan
+    auto_gate:
+      enabled: true
+      actor: policy:auto_gate
+      max_repos: 2
+      require_zero_schema_changes: true
+      require_zero_open_questions: true
+      forbid_high_risk_domains: true
+      require_passed_checks:
+        - plan_review
+  prototype:
+    name: 原型确认
+    description: 用户明确确认展示原型后方可进入正式前端开发。
+    actor: user

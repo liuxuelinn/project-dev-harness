@@ -1,0 +1,94 @@
+schema_version: 2
+stages:
+  S1:
+    instructions: "前置确认 sg-cli 可用；若当前任务为 BBS 任务（`BBS-<id>`），先执行 `node ~/.agents/skills/environment-login/scripts/bbs_task_status.mjs set --task <task-id> --to developing`（当前非开发中时自动流转为「开发中」，已上线/已作废受保护跳过；登录态过期时记录提醒，不阻断研发）。调研与出方案直接只读主目录基线（保持主目录干净、不在主目录切分支），确定实际涉及修改的仓库后，通过 `gitflow`（`task_worktree.py create`）基于最新 origin/master 为改动仓按需创建独立工作树（`<workspace>/.worktrees/<task-id>/<repo>`）与任务分支（自动补齐 `node_modules` 软链与本地配置，未涉及改动的仓不空建），并登记 branch（含分支名与工作树路径）。读取需求材料/BBS（按需用 demand-analysis-investigator；高歧义先对齐核心口径），基于最新 origin/master 深读代码并结合 db-datasize-guard / 只读库做真实数据体检与 8 项影响面扫描；脑暴按技术路线分歧度决定（多种架构路线或复杂取舍时调用 multi_model_review brainstorm --repos）。输出单一文档 `方案文档.md`（含精确接口契约、按需图示/数值推演、发布编排、是否需部署测试服预判、核心验收场景 T# 及 Schema 清单），登记 solution_plan；随后调用 implementation-plan-review 按业务风险深度执行开发前反例评审（资金/库存/权限/公开分享脱敏/Schema/多路线强制多模型 plan-review + 主模型双轨，其余按 7 维度核查），采纳的 P0/P1 反例同步写入第 6 节并分配 `[评审反例] T#`，核实收敛后登记 plan_review。S1 完成后执行条件审批分流：若同时满足 0 数据库 Schema 变更、涉及仓库 ≤ 2、非高危业务域（不触及资金/账务/结算公式、权限体系改造、库存扣减核心逻辑、公开脱敏接口）、0 待确认项且 plan_review 已通过，可直接调用 `approve <task> plan --actor policy:auto_gate --schema-changes 0 --repos <n> --open-questions 0 --high-risk-domains none` 自动放行进入编码；否则必须停下等待用户明确确认方案与每项 Schema 变更（`--actor user --confirm-content`）。"
+    skills:
+      - gitflow
+      - demand-analysis-investigator
+      - db-datasize-guard
+      - requirement-implementation-plan
+      - implementation-plan-review
+      - test-case-design
+    outputs:
+      artifacts:
+        - branch
+        - solution_plan
+      checks:
+        - plan_review
+    approvals:
+      - plan
+  S2:
+    instructions: "仅新页面或大交互改版执行。应用 design-standard 核对同产品同端参考组件与样式，使用 web-prototype-design 基于目标项目原技术栈和隔离模拟数据交付可运行原型，在真实浏览器核验关键状态、交互及 `方案文档.md` 中相关 `[评审反例] T#`。登记 prototype_source 与 prototype_review，展示给用户确认（prototype 审批）后进入 S3。"
+    skills:
+      - design-standard
+      - web-prototype-design
+    outputs:
+      artifacts:
+        - prototype_source
+      checks:
+        - prototype_review
+    approvals:
+      - prototype
+  S3:
+    instructions: "依据已确认方案在任务独立工作树（`.worktrees/<task-id>/<repo>`）内实现前后端代码（hotfix 画像跳过 S1 时在此先执行 `bbs_task_status.mjs set --task <task-id> --to developing` 并通过 `task_worktree.py create` 建工作树与分支并定位），重点落实 `方案文档.md` 中全部 `[评审反例] T#` 约束。后端严格执行 backend-change-guard 与 db-datasize-guard，前端执行 design-standard。完成后运行定向单测/静态检查（登记 implementation），再通过 iterative-code-review（优先多模型盲审引擎）执行干净上下文审查并修复所有有效问题至收敛，登记 code_review_report 与 review_clean。"
+    skills:
+      - design-standard
+      - backend-change-guard
+      - db-datasize-guard
+      - iterative-code-review
+      - code-review-excellence
+    outputs:
+      artifacts:
+        - code_review_report
+      checks:
+        - implementation
+        - review_clean
+    approvals: []
+    review:
+      controller_skill: iterative-code-review
+      default_review_skill: code-review-excellence
+      repository_skill_candidates:
+        - .agents/skills/review/SKILL.md
+        - .codex/skills/review/SKILL.md
+        - .claude/skills/review/SKILL.md
+      max_fix_rounds: 5
+      require_preflight_confirmation: true
+  S4:
+    instructions: "基于方案文档核心验收场景（含全部 `[评审反例] T#`）与真实 diff，一步生成精简高覆盖测试清单（内置去重反查与主流程标记）。按 local-front-backend-test-loop 分级执行：批发含后端默认传 `--repo-dir <worktree/pf-backend>` 走本地快轨全栈闭环（启动前确认 8897 单例端口无并发冲突），纯前端本地代理连测试服即可，均不默认部署测试服；仅命中 5 项测试服硬触发条件（① Schema/迁移、② 跨服务/异步/外部回调/Podlog、③ 依赖/打包/环境配置变更、④ 无本地后端环境、⑤ 需 QA/真机验收或用户指定）时才发测试服并核对构建修订（测试服不可用时仍须完成本地可执行的全部验证）。凡含前端改动，必须完成真实浏览器交互并留存截图证据（其他验证仅作补充）。将用例、执行载体、实际环境与证据（逐项关联 T#）汇总到 `验证记录.md`（登记 verification_record），分别登记 test_environment（标明 local/test-env；本地免发测试服须显式写明未命中 5 项触发条件；涉及写功能须在本地/测试服执行真实写库闭环并标注 `write_loop=executed` 及真实对象/ID证据，严禁以“避免污染测试数据”降级只读，仅纯展示/纯只读需求标 `write_loop=not_applicable`）与 visual_acceptance（含前端改动须附 `--evidence` 截图与 URL；纯后端标明 applicability=not_applicable）。自动化测试完成后必经跨端全链路收口联审门禁（joint_review）：命中 Tier 1/2（跨仓、改公共接口/组件、涉资金/账务/库存/权限脱敏/状态机、或复用旧页）须执行 iterative-code-review joint 模式（传 `--repos` + `--reference-repos` + 2 跳链路地图 + 命中不变量 I1~I6），若检出有效 P0/P1 须修复复验并重新开启干净复审直至无未解决有效 P0/P1（最多 3 轮），通过主模型复审与 verify-round 后传入最终收敛轮的 `--review-run-id <jrv_...>` 登记 joint_review；确属 Tier 0 单仓纯文案/样式/局部小改时标明 applicability=not_applicable 豁免放行。"
+    skills:
+      - test-case-design
+      - local-front-backend-test-loop
+      - api-regression-test
+      - iterative-code-review
+    outputs:
+      artifacts:
+        - verification_record
+      checks:
+        - test_environment
+        - visual_acceptance
+        - joint_review
+    approvals: []
+  S5:
+    instructions: "反查 `方案文档.md` 中所有 `T#`（含 `[评审反例] T#`）在 `验证记录.md` 均已有真实结果或明确标注未验风险。确认 S4 已通过 `joint_review` 收口（若 S4 产生了业务代码修复，须确保受影响的验证与最终轮 `joint_review` 均已刷新至最新提交）。标准/完整需求必须执行 product-report（含 screenshot-spec.md 红框编号标注与 check_report.py 校验）生成 `product-update.md` 并登记 product_report_check；hotfix 无需播报时在 product_report_check summary 标明 applicability=not_applicable。创建/修改 MR 前必须先读取 create-pr/SKILL.md 并通过 scripts/pr-content.mjs 生成标题与正文，严禁跳过技能手拼 sg pr create；新建 MR 默认必传 --wip（除非用户明确要求 ready），完成后必须执行 sg pr view 读回核对状态为 UNDER_DEV 且标题严格匹配 `#YYYYMMDD#任务ID#业务标题【涉及仓库】`，将读回结果登记为 mr_wip_format_check，再登记 master_mr 与 delivery。交付完成进入待验收状态（`[🧪 待验收]`）时，若为 BBS 任务，执行 `node ~/.agents/skills/environment-login/scripts/bbs_task_status.mjs set --task <task-id> --to testing` 将 BBS 状态流转到「测试中」（含读回确认）。待 MR 合入或用户确认归档后，可通过 `task_worktree.py clean --task-id <task-id>` 安全回收独立工作树（验收前保留）。"
+    skills:
+      - iterative-code-review
+      - code-review-excellence
+      - product-report
+      - create-pr
+    outputs:
+      artifacts:
+        - master_mr
+      checks:
+        - product_report_check
+        - mr_wip_format_check
+        - delivery
+    approvals: []
+    review:
+      controller_skill: iterative-code-review
+      default_review_skill: code-review-excellence
+      repository_skill_candidates:
+        - .agents/skills/review/SKILL.md
+        - .codex/skills/review/SKILL.md
+        - .claude/skills/review/SKILL.md
+      max_fix_rounds: 5
+      require_preflight_confirmation: true

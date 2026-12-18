@@ -33,6 +33,7 @@ import {
   writeProjection,
 } from '../workspace/store.js'
 import { assertTaskId, resolveInside, safeDocumentDirectoryName, taskPaths } from '../workspace/paths.js'
+import { verifyTestEnvironmentGate } from '../workflow/test-environment-gate.js'
 import { actorOption, requireOption, requirePositional } from './args.js'
 import { resolveReviewConfiguration } from '../workflow/review.js'
 import { verifyJointReviewGate, verifyReviewCleanGate } from '../workflow/review-gate.js'
@@ -486,6 +487,15 @@ export async function recordCheckCommand(context, positional, options) {
         options,
       })
       : null
+    const testEnvironmentGate = name === 'test_environment' && result === 'passed'
+      ? verifyTestEnvironmentGate({
+        config: context.config,
+        stage,
+        name,
+        result,
+        options,
+      })
+      : null
     return [createEvent({
       taskId,
       actor: actorOption(options),
@@ -500,6 +510,7 @@ export async function recordCheckCommand(context, positional, options) {
         ...(reviewGate ? { review_gate: reviewGate } : {}),
         ...(jointReviewGate ? { joint_review_gate: jointReviewGate } : {}),
         ...(visualAcceptanceGate ? { visual_acceptance_gate: visualAcceptanceGate } : {}),
+        ...(testEnvironmentGate ? { test_environment_gate: testEnvironmentGate } : {}),
       },
     })]
   })).state
