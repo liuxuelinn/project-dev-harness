@@ -1,7 +1,7 @@
 schema_version: 2
 source:
   name: senguo-development-flow
-  version: 4.3.0
+  version: 4.3.1
 stages:
   - id: S1
     name: 探索与方案
