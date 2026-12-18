@@ -1,0 +1,92 @@
+schema_version: 2
+stages:
+  S1:
+    instructions: "前置确认 sg-cli 可用并基于最新 origin/master 创建任务分支（登记 branch）。读取需求材料/BBS（按需用 demand-analysis-investigator；高歧义先对齐核心口径），基于最新 origin/master 深读代码并结合 db-datasize-guard / 只读库做真实数据体检与 8 项影响面扫描；脑暴按技术路线分歧度决定（多种架构路线或复杂取舍时调用 multi_model_review brainstorm --repos）。输出单一文档 `方案文档.md`（含精确接口契约、按需图示/数值推演、发布编排、核心验收场景 T# 及 Schema 清单），登记 solution_plan；随后调用 implementation-plan-review 按业务风险深度执行开发前反例评审（资金/库存/权限/公开分享脱敏/Schema/多路线强制多模型 plan-review + 主模型双轨，其余按 7 维度核查），采纳的 P0/P1 反例同步写入第 6 节并分配 `[评审反例] T#`，核实收敛后登记 plan_review，等待用户明确确认方案与每项 Schema 变更（plan 审批）后方可进入编码。"
+    skills:
+      - gitflow
+      - demand-analysis-investigator
+      - db-datasize-guard
+      - requirement-implementation-plan
+      - implementation-plan-review
+      - test-case-design
+    outputs:
+      artifacts:
+        - branch
+        - solution_plan
+      checks:
+        - plan_review
+    approvals:
+      - plan
+  S2:
+    instructions: "仅新页面或大交互改版执行。应用 design-standard 核对同产品同端参考组件与样式，使用 web-prototype-design 基于目标项目原技术栈和隔离模拟数据交付可运行原型，在真实浏览器核验关键状态、交互及 `方案文档.md` 中相关 `[评审反例] T#`。登记 prototype_source 与 prototype_review，展示给用户确认（prototype 审批）后进入 S3。"
+    skills:
+      - design-standard
+      - web-prototype-design
+    outputs:
+      artifacts:
+        - prototype_source
+      checks:
+        - prototype_review
+    approvals:
+      - prototype
+  S3:
+    instructions: "依据已确认方案（hotfix 画像在此直接拉分支并定位）实现前后端代码，重点落实 `方案文档.md` 中全部 `[评审反例] T#` 约束。后端严格执行 backend-change-guard 与 db-datasize-guard，前端执行 design-standard。完成后运行定向单测/静态检查（登记 implementation），再通过 iterative-code-review（优先多模型盲审引擎）执行干净上下文审查并修复所有有效问题至收敛，登记 code_review_report 与 review_clean。"
+    skills:
+      - design-standard
+      - backend-change-guard
+      - db-datasize-guard
+      - iterative-code-review
+      - code-review-excellence
+    outputs:
+      artifacts:
+        - code_review_report
+      checks:
+        - implementation
+        - review_clean
+    approvals: []
+    review:
+      controller_skill: iterative-code-review
+      default_review_skill: code-review-excellence
+      repository_skill_candidates:
+        - .agents/skills/review/SKILL.md
+        - .codex/skills/review/SKILL.md
+        - .claude/skills/review/SKILL.md
+      max_fix_rounds: 5
+      require_preflight_confirmation: true
+  S4:
+    instructions: "基于方案文档核心验收场景（含全部 `[评审反例] T#`）与真实 diff，一步生成精简高覆盖测试清单（内置去重反查与主流程标记）。默认采用本地前端连测试服后端（按需自动发布后端测试服并准备最小数据/登录态），自主按“先主流程 → 后核心边界与回归”闭环执行，遇问题归并修复复验；仅在真实业务歧义、真机/账号缺口或环境硬阻塞时暂停询问。将用例、实测结果、截图/日志证据（逐项关联 T#）汇总到 `验证记录.md`（登记 verification_record），分别登记 test_environment 与 visual_acceptance（纯后端在 summary 标明 applicability=not_applicable）。"
+    skills:
+      - test-case-design
+      - local-front-backend-test-loop
+      - api-regression-test
+    outputs:
+      artifacts:
+        - verification_record
+      checks:
+        - test_environment
+        - visual_acceptance
+    approvals: []
+  S5:
+    instructions: "反查 `方案文档.md` 中所有 `T#`（含 `[评审反例] T#`）在 `验证记录.md` 均已有真实结果或明确标注未验风险。若 S4 产生了业务代码修复，对增量改动执行一次干净复审确保无新引入缺陷；无代码变更则直接复用 S3 审查结论。标准/完整需求必须执行 product-report（含 screenshot-spec.md 红框编号标注与 check_report.py 校验）生成 `product-update.md` 并登记 product_report_check；hotfix 无需播报时在 product_report_check summary 标明 applicability=not_applicable。创建/修改 MR 前必须先读取 create-pr/SKILL.md 并通过 scripts/pr-content.mjs 生成标题与正文，严禁跳过技能手拼 sg pr create；新建 MR 默认必传 --wip（除非用户明确要求 ready），完成后必须执行 sg pr view 读回核对状态为 UNDER_DEV 且标题严格匹配 `#YYYYMMDD#任务ID#业务标题【涉及仓库】`，将读回结果登记为 mr_wip_format_check，再登记 master_mr 与 delivery。"
+    skills:
+      - iterative-code-review
+      - code-review-excellence
+      - product-report
+      - create-pr
+    outputs:
+      artifacts:
+        - master_mr
+      checks:
+        - product_report_check
+        - mr_wip_format_check
+        - delivery
+    approvals: []
+    review:
+      controller_skill: iterative-code-review
+      default_review_skill: code-review-excellence
+      repository_skill_candidates:
+        - .agents/skills/review/SKILL.md
+        - .codex/skills/review/SKILL.md
+        - .claude/skills/review/SKILL.md
+      max_fix_rounds: 5
+      require_preflight_confirmation: true

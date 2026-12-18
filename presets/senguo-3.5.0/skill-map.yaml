@@ -1,0 +1,168 @@
+schema_version: 2
+stages:
+  P0:
+    instructions: 检查 sg-cli 是否可用，并登记结构化检查结果。
+    skills: []
+    outputs:
+      artifacts: []
+      checks:
+        - sg_cli
+    approvals: []
+  S1:
+    instructions: 基于最新 origin/master 创建任务分支，并登记分支证据。
+    skills:
+      - gitflow
+    outputs:
+      artifacts:
+        - branch
+      checks: []
+    approvals: []
+  S2:
+    instructions: 先使用 demand-analysis-investigator 澄清需求并在获明确落文档授权后生成任务文档目录中的需求说明.md，再使用 requirement-implementation-plan 基于已确认需求和最新 origin/master 生成需求实现方案.md；两份独立文档分别登记 requirement_document 和 implementation_plan。随后用 test-case-design 整理高层验收目标和候选测试场景，不提前展开正式用例；正式场景确认由S6P承担。S2结束时CLI重新检查两份Markdown文档实际存在、非空且位于本任务文档目录，不能用登记路径、同一个文件或URL替代；登记验收标准并等待原有plan确认。有UI时列出真实参考页面/组件与复用决定；仅文档任务使用文档验收项。
+    skills:
+      - demand-analysis-investigator
+      - requirement-implementation-plan
+      - test-case-design
+    outputs:
+      artifacts:
+        - requirement_document
+        - implementation_plan
+        - acceptance_criteria
+      checks: []
+    approvals:
+      - plan
+  S3:
+    instructions: 先应用产品设计规范并核实目标项目原技术栈及同产品同端参考页面/组件，使用 web-prototype-design 直接引用现有组件、样式和准确资产，交付隔离模拟数据的可运行原型。S3允许编写原型代码和模拟适配，不实施正式产品功能、真实业务写接口或后端逻辑；原型入口不得进入生产构建。登记可恢复源码清单、启动命令/路由与版本，形成UI参照约定并在真实浏览器评审页面、交互与关键状态，更新高层验收目标和候选场景，不展开正式测试用例。原型评审不替代S7实际产品验收；展示当前版本后等待用户明确确认原型，未确认不得进入S4正式产品开发。
+    skills:
+      - design-standard
+      - web-prototype-design
+      - test-case-design
+    outputs:
+      artifacts:
+        - prototype_source
+        - ui_reference_contract
+      checks:
+        - prototype_review
+    approvals:
+      - prototype
+  S4:
+    instructions: 依据已确认方案、原型功能意图和UI参照约定实施正式产品功能，核对原型源码及引用组件版本，优先复用适用组件、样式和资产，再接真实接口、权限及业务逻辑。用户明确细节和业务规则优先；保持功能意图的产品惯例等价适配记录差异，实质改变需求且授权不足时请求确认。原型模拟数据通过不代表正式功能完成；涉及SQL或数据量时执行数据量守卫并登记实现检查。
+    skills:
+      - design-standard
+      - backend-change-guard
+      - db-datasize-guard
+    outputs:
+      artifacts: []
+      checks:
+        - implementation
+    approvals: []
+  S5:
+    instructions: 使用 iterative-code-review 作为循环控制器，按 review-config 为每个任务仓库选择 Workspace 指定或仓库本地的审查 Skills；两者都没有时回退 code-review-excellence。完成审查修复闭环后登记报告和检查结果。最终独立复审收敛，所有级别的有效发现均已解决且没有未裁定发现，才可登记 review_clean 通过；不能仅凭P0/P1清零。有遗留问题继续按授权修复，确需用户取舍时请求决定。报告和检查齐全后直接进入下一阶段，无需人工审批审查结果；检查及报告语义由执行者核验。
+    skills:
+      - iterative-code-review
+      - code-review-excellence
+    outputs:
+      artifacts:
+        - code_review_report
+      checks:
+        - code_review
+        - review_clean
+    approvals: []
+    review:
+      controller_skill: iterative-code-review
+      default_review_skill: code-review-excellence
+      repository_skill_candidates:
+        - .agents/skills/review/SKILL.md
+        - .codex/skills/review/SKILL.md
+        - .claude/skills/review/SKILL.md
+      max_fix_rounds: 5
+      require_preflight_confirmation: true
+  S6P:
+    instructions: 由任务负责人调用test-case-design，按已确认需求、实际改动及必要受影响回归列出最小充分测试场景；记录稳定场景ID、来源、具体预期、覆盖边界和明确不测项。反查遗漏与过度扩张，不把无关历史问题、开发脏数据兼容或未要求的全组合纳入。登记任务文档目录内独立的测试场景.md；只列场景，不设计正式用例、不测试或构建业务系统。展示当前清单后等待真实用户明确确认，再由负责人用approve test_scenarios --actor user --confirm-content记录；自动续跑停在确认处，不能并行提前设计S6用例。场景清单是后续用例和实际测试的范围基线；新增/扩大场景或改变预期先确认增量并更新范围版本。
+    skills:
+      - test-case-design
+    outputs:
+      artifacts:
+        - test_scenarios
+      checks: []
+    approvals:
+      - test_scenarios
+  S6:
+    instructions: 开始前核验S6P场景用户确认及对应清单版本；用例只能映射该清单。先选择本次适用测试类型（功能、回归、并发/幂等、权限/安全、性能、压力/容量、兼容、界面/交互），说明适用或不适用依据，再为每类生成最小充分用例与执行方式；测试类型、优先级、验证层分别记录。不为类型齐全扩大场景，不生成全部维度笛卡尔积。review-test-case在执行前统一检查覆盖和精简：合并共享流程、参数化差异、复用有效证据和选择适当验证层，保留场景→用例→证据映射。场景外新要求返回S6P范围确认，已确认范围内的方法优化不重复审批。在早期验收标准上结合最新用户决定、原型和实际 diff 更新用例，保留稳定 ID 和来源版本；由 review-test-case 检查核心覆盖、具体预期及验证方法是否能发现失败。记录用例、评审报告及 test_case_review，可引用同一文档；核心缺口未清不能通过，建议措辞不是门禁结论。本阶段不执行测试服业务动作。在同一份全量用例中保留稳定ID，并逐项标记 main_flow=true/false；参数化用例可标记到参数/断言，未选部分留给全量测试。主流程目的是快速确认开发后主要业务链路和本次改动的主要逻辑跑通，选最小充分的代表路径；细节、边界、并发、权限通常留在全量，任务本身针对这些问题时对应场景必须入选。主流程不是全部P0或全部高风险用例的同义词，不能为了快删除全量覆盖。列出入选ID、理由、依赖与全量剩余范围，评审确认可独立执行且足以验证主要逻辑；缺标记、集合为空或任务目标漏选时不能通过 main_flow_selection。
+    skills:
+      - test-case-design
+      - review-test-case
+    outputs:
+      artifacts:
+        - test_cases
+        - test_case_review_report
+      checks:
+        - test_case_review
+        - main_flow_selection
+    approvals: []
+  S6M:
+    instructions: 只执行S6标记main_flow=true的用例/参数/断言及其必要准备，快速验证主要业务链路和本次开发主要逻辑；不在本阶段展开未标记的细节、边界、并发、权限回归，除非它们正是本次任务目标。依赖缺失先在授权内准备，不能把只完成准备或HTTP成功当作链路通过。登记主流程报告与main_flow_test，报告列范围、实际版本、逐项结果和证据，适用时记录真实UI结果。选中项失败或未验证不得记通过。完成后展示结果、遗留风险和全量剩余范围，等待用户明确确认才进入S7；持续推进授权、测试服预授权及总控自主确认均不代替本次用户对主流程结果及进入全量测试的确认，不得提前并行执行剩余用例。CLI只校验声明证据与审批，报告真实性及逐项证据由执行者核对。 在本阶段允许的已选范围内按批测试、归并问题、集中修复与本地回归、集中复核和必要构建；严重账务/数据破坏或主链阻断才提前处理相关路径，其他独立项继续。批次不得跨越主流程结果的用户确认门禁；普通问题不逐个触发发布和完整复审。
+    skills:
+      - api-regression-test
+      - local-front-backend-test-loop
+    outputs:
+      artifacts:
+        - main_flow_test_report
+      checks:
+        - main_flow_test
+    approvals:
+      - main_flow_test
+  S7:
+    instructions: 实际测试内容和边界以已确认场景及其评审后用例为准；不将全量解释为全产品、无关历史缺陷或未批准场景。用户明确确认主流程结果后，按已评审用例完成全量验证。全量范围是S6已评审的完整用例集。先按用例ID及参数/断言核对S6M证据，已经通过且需求/预期、代码、环境、数据配置和依赖未受影响的项直接引用原结果，不重复执行，不重复计数；只执行未覆盖、未通过和因变化需要复验的项。发生修复或版本变化时记录影响分析，重跑受影响项，不能沿用失效证据。报告分别列本阶段新执行、主流程复用、复验及未验证项，最终覆盖按唯一用例/参数/断言汇总，主流程通过不等于全量通过。剩余集合为空时说明完整覆盖及复用依据，不为凑阶段重跑。test_environment 记录功能及实际环境验证；visual_acceptance 记录真实渲染对照，product_consistency 记录相对确认约定的文案/显隐/交互/组件一致性。报告分别列适用性、结果、用例及需求/参考/实际代码版本、证据；不能以 mock 或全仓库测试数替代 UI 验收。无 UI 影响有证据时，界面检查表示不适用判定完成，summary 明示 applicability=not_applicable 及依据，不计为视觉通过。缺工具/设备或核心未验证不能伪作不适用。使用 --evidence 关联真实报告，CLI 不验证报告或截图语义。 按业务依赖、数据和共享环境组织批次，稳定版本上集中测试；普通异常先记录并最小复现，独立项继续，根因归并后集中修复、本地受影响回归、集中复核、一次必要构建与定向复验。数据破坏、账务错误、主流程不可用或必须变化的环境可提前处理相关路径，不能为等凑批无限等待。独立工作包不机械重复跑同一组测试；主控核验证据和集成缺口。复核按当前阶段契约执行，不为每份证据包增加独立审查。报告分开端到端总耗时、准备/脚本、执行、修复构建、复核归档与环境等待；并行时段不重复累计。
+    skills:
+      - api-regression-test
+      - local-front-backend-test-loop
+    outputs:
+      artifacts:
+        - test_report
+      checks:
+        - test_environment
+        - visual_acceptance
+        - product_consistency
+    approvals: []
+  S7A:
+    instructions: 使用 iterative-code-review 和 review-config 为每个任务仓库执行测试后的最终代码审查与必要修复；核对需求、参考、用例、实际代码及环境修订，没有相关变化时说明原证据仍有效，有变化或修复时重跑受影响功能及适用 UI 验收；旧测试数不代表新版本通过。最终独立复审收敛且所有级别的有效发现均已解决、没有未裁定发现时才登记 review_clean 通过；报告及其他检查齐全后直接进入下一阶段，无需人工审批审查结果。有遗留问题继续修复，确需用户取舍时请求决定。登记结构化产物和检查结果，不回填已完成阶段事件。 优先核验已完成且仍适用的本批最终独立复核证据；代码、需求和风险未变时不重复整仓审查或业务测试，有变化时只重开受影响部分并保持review_clean真实。
+    skills:
+      - iterative-code-review
+      - code-review-excellence
+    outputs:
+      artifacts:
+        - final_code_review_report
+      checks:
+        - final_code_review
+        - post_review_verification
+        - review_clean
+    approvals: []
+    review:
+      controller_skill: iterative-code-review
+      default_review_skill: code-review-excellence
+      repository_skill_candidates:
+        - .agents/skills/review/SKILL.md
+        - .codex/skills/review/SKILL.md
+        - .claude/skills/review/SKILL.md
+      max_fix_rounds: 5
+      require_preflight_confirmation: true
+  S8:
+    instructions: 生成并归档方案文档，登记方案文档产物。
+    skills:
+      - product-report
+    outputs:
+      artifacts:
+        - solution_document
+      checks: []
+    approvals: []
+  S9:
+    instructions: 完成最终 master MR 交付门禁，登记 MR 产物和交付检查结果。
+    skills:
+      - create-pr
+    outputs:
+      artifacts:
+        - master_mr
+      checks:
+        - delivery
+    approvals: []

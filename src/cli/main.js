@@ -40,16 +40,16 @@ const HELP = `Project Dev Harness
   workspace-init --workspace <path> --preset <name|path> [--name <name>]
                  [--adapter codex] [--repository <id=path> ...]
                  [--product <id>] [--product-name <name>] [--no-agents]
-  hooks install|update|uninstall|doctor [--global] [--adapter codex] [--target <repo-path>]
-  hooks batch bind --session <session-id> --batch <config-path> --checker <coordination.rb-path> --authorization <source>
-  hooks batch context|status|observe|pause|resume --session <session-id> [--reason <reason> | --authorization <source>]
-  hooks bind <task> --session <session-id>
-  hooks unbind|context --session <session-id>
-  hooks snapshot <task> --session <session-id> --label review|test [--repository id=path ...]
-  hooks continuation enable --session <session-id> --through-stage <stage> --authorization <source> [--max-continuations 20] [--repository id=path ...]
-  hooks continuation pause|wait --session <session-id> --reason <reason>
-  hooks continuation status --session <session-id>
-  hooks dispatch --adapter codex  # 读取 stdin 事件 JSON
+  hooks install|update|uninstall|doctor [--global] [--adapter codex|antigravity] [--target <repo-path>]
+  hooks batch bind --session <session-id> --batch <config-path> --checker <coordination.rb-path> --authorization <source> [--adapter codex|antigravity]
+  hooks batch context|status|observe|pause|resume --session <session-id> [--adapter codex|antigravity] [--reason <reason> | --authorization <source>]
+  hooks bind <task> --session <session-id> [--adapter codex|antigravity]
+  hooks unbind|context --session <session-id> [--adapter codex|antigravity]
+  hooks snapshot <task> --session <session-id> --label review|test [--adapter codex|antigravity] [--repository id=path ...]
+  hooks continuation enable --session <session-id> --through-stage <stage> --authorization <source> [--adapter codex|antigravity] [--max-continuations 20] [--repository id=path ...]
+  hooks continuation pause|wait --session <session-id> --reason <reason> [--adapter codex|antigravity]
+  hooks continuation status --session <session-id> [--adapter codex|antigravity]
+  hooks dispatch --adapter codex|antigravity  # 读取 stdin 事件 JSON
   init <task> --name <name> --product <product> --profile <profile>
   status <task>
   start-stage <task> <stage>
@@ -61,8 +61,9 @@ const HELP = `Project Dev Harness
   unblock <task> <blocker-id> [--note <note>]
   require-approval <task> <name> --reason <reason> [--scope <stage>]
   approve <task> <name> --actor user [--confirm-content] [--note <note>]
+  approve <task> <name> --actor policy:auto_gate --schema-changes 0 --repos <n> --open-questions 0 --high-risk-domains none [--note <note>]
   record-artifact <task> <type> <value> --stage <stage> --kind path|url|text
-  record-check <task> <name> --stage <stage> --result passed|failed
+  record-check <task> <name> --stage <stage> --result passed|failed [--review-run-id <run-id>] [--allow-review-fallback] [--degrade-reason <reason>] [--user-authorized-degrade]
   review-config <task> [--stage <stage>]
   validate <task>
   trace <task>
@@ -123,7 +124,13 @@ export async function run(argv, environment = {}) {
         process.stdout.write(`${JSON.stringify(result)}\n`)
       } catch (error) {
         // Hook failures are advisory; never forge approvals or stop ordinary chat.
-        process.stdout.write(`${JSON.stringify({ systemMessage: `Project Dev Harness Hook 未完成：${error.code ?? 'HOOK_FAILED'}；运行 hooks doctor 排查。` })}\n`)
+        if (parsed.options.adapter === 'antigravity') {
+          process.stdout.write('{}\n')
+        } else if (error.code === 'HOOK_SESSION_BUSY') {
+          process.stdout.write(`${JSON.stringify({ systemMessage: 'Harness 等待会话锁超时，本次检查未完成。若持续出现，请检查是否有未结束的 Hook 进程。' })}\n`)
+        } else {
+          process.stdout.write(`${JSON.stringify({ systemMessage: `Project Dev Harness Hook 未完成：${error.code ?? 'HOOK_FAILED'}；运行 hooks doctor 排查。` })}\n`)
+        }
       }
     } else {
       printResult(await hooksCommand(engine, parsed.positional, parsed.options, environment), { json: Boolean(parsed.options.json) })

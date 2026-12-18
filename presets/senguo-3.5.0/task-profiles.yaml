@@ -1,0 +1,104 @@
+schema_version: 1
+profiles:
+  full-stack:
+    name: 全栈需求
+    stages:
+      - P0
+      - S1
+      - S2
+      - S3
+      - S4
+      - S5
+      - S6P
+      - S6
+      - S6M
+      - S7
+      - S7A
+      - S8
+      - S9
+    skipped: {}
+  ui-only:
+    name: 仅前端需求
+    stages:
+      - P0
+      - S1
+      - S2
+      - S3
+      - S4
+      - S5
+      - S6P
+      - S6
+      - S6M
+      - S7
+      - S7A
+      - S8
+      - S9
+    skipped: {}
+  backend-only:
+    name: 仅后端需求
+    stages:
+      - P0
+      - S1
+      - S2
+      - S4
+      - S5
+      - S6P
+      - S6
+      - S6M
+      - S7
+      - S7A
+      - S8
+      - S9
+    skipped:
+      S3: 本次范围不涉及页面原型和交互设计。
+  docs-only:
+    name: 仅文档需求
+    stages:
+      - P0
+      - S1
+      - S2
+      - S8
+      - S9
+    skipped:
+      S3: 本次仅更新文档，不涉及原型设计。
+      S4: 本次仅更新文档，不涉及前后端代码开发。
+      S5: 本次仅更新文档，不涉及代码审查与修复。
+      S6: 本次不涉及运行时行为测试。
+      S6M: 本次不涉及主流程测试。
+      S7: 本次不涉及测试环境验证。
+      S7A: 本次仅更新文档，不涉及测试后代码审查。
+      S6P: 本次画像不设计或执行运行时测试场景。
+  hotfix-frontend:
+    name: 前端紧急修复
+    stages:
+      - P0
+      - S1
+      - S2
+      - S3
+      - S4
+      - S5
+      - S6P
+      - S6
+      - S6M
+      - S7
+      - S7A
+      - S8
+      - S9
+    skipped: {}
+  hotfix-backend:
+    name: 后端紧急修复
+    stages:
+      - P0
+      - S1
+      - S2
+      - S4
+      - S5
+      - S6P
+      - S6
+      - S6M
+      - S7
+      - S7A
+      - S8
+      - S9
+    skipped:
+      S3: 紧急修复范围不涉及页面原型和交互设计。

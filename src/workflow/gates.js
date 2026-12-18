@@ -1,5 +1,32 @@
 import { HarnessError, invariant } from '../errors.js'
 
+function parseMajorVersion(version) {
+  const match = String(version ?? '').trim().match(/^(\d+)\./)
+  return match ? Number(match[1]) : null
+}
+
+export function canAutoSkipLegacyPrototypeStage(state, stageId, config = null) {
+  if (stageId !== 'S3') return false
+  const preset = state?.preset ?? config?.preset ?? null
+  if (preset) {
+    const major = parseMajorVersion(preset.version)
+    if (preset.id === 'senguo' && (major === null || major >= 4)) return false
+  }
+  if (config?.stages) {
+    const def = config.stages.find((item) => item.id === stageId)
+    if (!def) return false
+    const hasContractMetadata = (def.approvals_after?.length ?? 0) > 0
+      || (def.required_artifacts?.length ?? 0) > 0
+      || (def.required_checks?.length ?? 0) > 0
+    if (hasContractMetadata) {
+      const isPrototypeStage = (def.approvals_after ?? []).includes('prototype')
+        || (def.required_artifacts ?? []).includes('prototype_source')
+      if (!isPrototypeStage) return false
+    }
+  }
+  return true
+}
+
 function stageConfig(config, stageId) {
   const stage = config.stages.find((item) => item.id === stageId)
   if (!stage) throw new HarnessError(`未知阶段：${stageId}`, 'STAGE_UNKNOWN')
@@ -19,7 +46,7 @@ function hasArtifact(state, stageId, type) {
 }
 
 function openBlockers(state) {
-  return state.blockers.filter((blocker) => blocker.status === 'open')
+  return (state.blockers ?? []).filter((blocker) => blocker.status === 'open')
 }
 
 function pendingApprovals(state) {
@@ -138,9 +165,9 @@ export function assertCanSkipStage(config, state, stageId, actor, options = {}) 
 
   const autoSkipPrototype = options.autoSkipPrototype === true
     && actor === 'agent:codex'
-    && stageId === 'S3'
+    && canAutoSkipLegacyPrototypeStage(state, stageId, config)
   invariant(actor === 'user' || autoSkipPrototype,
-    `${stageId} 只能由用户明确确认，或按原型评估规则由 agent:codex 自动跳过。`,
+    `${stageId} 只能由用户明确确认，或按旧版原型评估规则由 agent:codex 自动跳过。`,
     'STAGE_SKIP_ACTOR_REQUIRED')
   invariant(state.status === 'active', `任务状态 ${state.status} 不能跳过阶段。`, 'TASK_NOT_ACTIVE')
   invariant(state.current_stage === stageId, `当前应执行 ${state.current_stage ?? '无'}，不能跳过 ${stageId}。`, 'STAGE_OUT_OF_ORDER')
@@ -161,6 +188,7 @@ export function assertCanUnskipStage(config, state, stageId, actor, options = {}
   const stage = state.stages[stageId]
   invariant(stage?.selected, `${stageId} 不属于当前任务画像。`, 'STAGE_NOT_SELECTED')
   invariant(stage.status === 'skipped', `${stageId} 当前状态为 ${stage.status}，不能撤销跳过。`, 'STAGE_STATUS_INVALID')
+  invariant(openBlockers(state).length === 0, '任务仍有未解决阻塞项，请先解阻再撤销阶段跳过。', 'TASK_BLOCKED')
 
   const stageIndex = state.selected_stages.indexOf(stageId)
   const completedAfter = state.selected_stages
@@ -206,24 +234,114 @@ export function assertCanRequireApproval(config, state, name, scope) {
   invariant(state.status === 'active', '只有进行中的任务可以登记审批。', 'TASK_NOT_ACTIVE')
   invariant(config.evidenceCatalog.approvals[name], `审批项 ${name} 未在 Evidence Catalog 中定义。`, 'APPROVAL_UNKNOWN')
   if (scope) stageConfig(config, scope)
+  const owner = config.stages.find((stage) => (stage.approvals_after ?? []).includes(name))
+  if (owner) {
+    const ownerStage = state.stages[owner.id]
+    invariant(ownerStage?.selected, `固定审批 ${name} 所属阶段 ${owner.id} 不属于当前任务画像，不能登记。`, 'APPROVAL_STAGE_NOT_SELECTED')
+    const ownerIndex = state.selected_stages.indexOf(owner.id)
+    const scopeIndex = scope ? state.selected_stages.indexOf(scope) : -1
+    if (scope && scopeIndex !== -1 && ownerIndex !== -1 && scopeIndex < ownerIndex) {
+      invariant(false, `固定审批 ${name} 属于 ${owner.id}，不能提前登记到前置阶段 ${scope}。`, 'APPROVAL_TOO_EARLY')
+    }
+    invariant(ownerStage.status === 'completed', `${owner.id} 完成后才能登记 ${name} 审批。`, 'APPROVAL_TOO_EARLY')
+  }
   invariant(state.approvals[name]?.status !== 'pending', `审批项 ${name} 已在等待确认。`, 'APPROVAL_ALREADY_PENDING')
+}
+
+export function assertApprovalsConsistent(config, state) {
+  for (const [name, approval] of Object.entries(state.approvals)) {
+    if (approval.status !== 'pending') continue
+    const owner = config.stages.find((stage) => (stage.approvals_after ?? []).includes(name))
+    if (!owner) continue
+    const ownerStage = state.stages[owner.id]
+    invariant(ownerStage?.selected, `待审批项 ${name} 所属阶段 ${owner.id} 不属于当前任务画像。`, 'APPROVAL_STATE_INVALID')
+    invariant(ownerStage.status === 'completed', `待审批项 ${name} 所属阶段 ${owner.id} 尚未完成，审批状态异常。`, 'APPROVAL_STATE_INVALID')
+  }
 }
 
 export function assertCanApprove(config, state, name) {
   invariant(config.evidenceCatalog.approvals[name], `审批项 ${name} 未在 Evidence Catalog 中定义。`, 'APPROVAL_UNKNOWN')
-  const existing = state.approvals[name]
-  if (existing?.status === 'pending') return
   const owner = config.stages.find((stage) => (stage.approvals_after ?? []).includes(name))
+  const existing = state.approvals[name]
+  if (owner) {
+    const ownerStage = state.stages[owner.id]
+    invariant(ownerStage?.selected, `固定审批 ${name} 所属阶段 ${owner.id} 不属于当前任务画像。`, 'APPROVAL_STAGE_NOT_SELECTED')
+    invariant(ownerStage.status === 'completed', `${owner.id} 完成后才能批准 ${name}。`, 'APPROVAL_TOO_EARLY')
+    for (const checkName of owner.required_checks ?? []) {
+      const check = latestCheck(state, owner.id, checkName)
+      invariant(check?.result === 'passed', `${owner.id} 检查 ${checkName} 最新结果未通过，不能批准 ${name}。`, 'CHECK_REQUIRED')
+    }
+  }
+  if (existing?.status === 'pending') return
   invariant(owner, `审批项 ${name} 未登记且不属于固定门禁。`, 'APPROVAL_UNKNOWN')
-  invariant(state.stages[owner.id]?.status === 'completed', `${owner.id} 完成后才能批准 ${name}。`, 'APPROVAL_TOO_EARLY')
   invariant(existing?.status !== 'granted', `审批项 ${name} 已确认。`, 'APPROVAL_ALREADY_GRANTED')
 }
 
-export function assertCanRecordEvidence(config, state, stageId) {
-  stageConfig(config, stageId)
+function hasReapprovedContentGateAfterStage(config, state, stageId) {
+  const stage = state.stages[stageId]
+  if (stage?.status !== 'completed' || !stage.completed_at) return false
+  const stageIndex = state.selected_stages.indexOf(stageId)
+  if (stageIndex <= 0) return false
+  for (const earlierId of state.selected_stages.slice(0, stageIndex)) {
+    const earlierDef = config.stages.find((item) => item.id === earlierId)
+    for (const approvalName of earlierDef?.approvals_after ?? []) {
+      const approval = state.approvals[approvalName]
+      const hasContent = (config.evidenceCatalog.approvals[approvalName]?.content_artifacts?.length ?? 0) > 0
+      if (hasContent && approval?.status === 'granted' && approval.granted_at && approval.granted_at > stage.completed_at) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+export function assertDownstreamEvidenceFreshAfterReapproval(config, state, stageId) {
+  const currentIndex = state.selected_stages.indexOf(stageId)
+  if (currentIndex <= 1) return
+  for (let i = 0; i < currentIndex; i += 1) {
+    const ownerId = state.selected_stages[i]
+    if (state.stages[ownerId]?.status === 'skipped') continue
+    const ownerDef = config.stages.find((item) => item.id === ownerId)
+    for (const approvalName of ownerDef?.approvals_after ?? []) {
+      const approval = state.approvals[approvalName]
+      const hasContent = (config.evidenceCatalog.approvals[approvalName]?.content_artifacts?.length ?? 0) > 0
+      if (!hasContent || approval?.status !== 'granted' || !approval.granted_at) continue
+      for (let j = i + 1; j <= currentIndex; j += 1) {
+        const midId = state.selected_stages[j]
+        const midStage = state.stages[midId]
+        const isCurrent = j === currentIndex
+        if (!isCurrent) {
+          if (midStage?.status !== 'completed' || !midStage.completed_at) continue
+          if (approval.granted_at <= midStage.completed_at) continue
+        }
+        const midDef = config.stages.find((item) => item.id === midId)
+        for (const checkName of midDef?.required_checks ?? []) {
+          const check = latestCheck(state, midId, checkName)
+          invariant(
+            check?.result === 'passed' && check.recorded_at && check.recorded_at >= approval.granted_at,
+            `${approvalName} 在 ${midId} 检查之后重新确认了新版文档，必须基于新版文档重新验证并补录 ${midId}.${checkName}。`,
+            'EVIDENCE_STALE_AFTER_REAPPROVAL',
+          )
+        }
+      }
+    }
+  }
+}
+
+export function assertCanRecordEvidence(config, state, stageId, options = {}) {
+  invariant(state.status === 'active', `任务状态 ${state.status} 不能登记证据。`, 'TASK_NOT_ACTIVE')
+  const def = stageConfig(config, stageId)
   const stage = state.stages[stageId]
   invariant(stage?.selected, `${stageId} 不属于当前任务画像。`, 'STAGE_NOT_SELECTED')
-  invariant(['in_progress', 'blocked'].includes(stage.status), `${stageId} 未开始，不能登记证据。`, 'STAGE_STATUS_INVALID')
+  if (['in_progress', 'blocked'].includes(stage.status)) return
+  if (options.allowPendingApprovalRefresh === true && stage.status === 'completed') {
+    const hasUnapprovedGate = (def.approvals_after ?? []).some((name) => state.approvals[name]?.status !== 'granted')
+    if (hasUnapprovedGate) return
+  }
+  if (options.allowReapprovalRefresh === true && hasReapprovedContentGateAfterStage(config, state, stageId)) {
+    return
+  }
+  invariant(false, `${stageId} 未开始，不能登记证据。`, 'STAGE_STATUS_INVALID')
 }
 
 export function assertCanCompleteTask(state) {

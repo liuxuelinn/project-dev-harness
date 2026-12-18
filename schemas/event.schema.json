@@ -8,7 +8,7 @@
     "event_id": { "type": "string", "format": "uuid" },
     "task_id": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" },
     "occurred_at": { "type": "string", "format": "date-time" },
-    "actor": { "type": "string", "pattern": "^(user|cli|agent:[a-z0-9][a-z0-9._-]*|[a-z][a-z0-9._-]*)$" },
+    "actor": { "type": "string", "pattern": "^(user|cli|(?:agent|policy):[a-z0-9][a-z0-9._-]*|[a-z][a-z0-9._-]*)$" },
     "type": {
       "enum": [
         "task.created",

@@ -62,6 +62,16 @@ function sameIdentifiers(left, right) {
 function validateSkillMap(skillMap, stages, evidenceCatalog) {
   const stageIds = stages.map((stage) => stage.id)
   invariant(Object.keys(skillMap.stages).length === stageIds.length, 'Skill Map 必须为每个阶段提供且只提供一个映射。', 'CONFIG_INVALID')
+  for (const [name, approval] of Object.entries(evidenceCatalog.approvals)) {
+    if (!approval.content_artifacts) continue
+    const owners = stages.filter(stage => (stage.approvals_after ?? []).includes(name))
+    invariant(owners.length === 1, `${name} 的内容确认必须属于唯一阶段。`, 'CONFIG_INVALID')
+    for (const type of approval.content_artifacts) {
+      invariant((owners[0].required_artifacts ?? []).includes(type)
+        && evidenceCatalog.artifacts[type]?.file_validation,
+      `${name} 的内容确认产物 ${type} 必须是所属阶段的文件校验产物。`, 'CONFIG_INVALID')
+    }
+  }
   for (const [stageId, entry] of Object.entries(skillMap.stages)) {
     invariant(stageIds.includes(stageId), `Skill Map 引用了未知阶段 ${stageId}。`, 'CONFIG_INVALID')
     const stage = stages.find((item) => item.id === stageId)

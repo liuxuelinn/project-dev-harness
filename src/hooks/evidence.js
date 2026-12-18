@@ -71,8 +71,8 @@ export async function validateRepositoryPaths(workspace, repositories) {
 }
 
 export async function fingerprints(workspace, repositories, { excludeHarnessState = false } = {}) {
-  const results = {}
-  for (const [id, directory] of Object.entries(repositories)) {
+  const entries = Object.entries(repositories)
+  async function read([id, directory]) {
     try {
       const real = await repositoryRoot(workspace, id, directory)
       const head = (await git(real, ['rev-parse', 'HEAD'])).toString().trim()
@@ -91,12 +91,17 @@ export async function fingerprints(workspace, repositories, { excludeHarnessStat
         invariant(bytes <= 8 * 1024 * 1024 && (stat.isFile() || stat.isSymbolicLink()), '未跟踪文件过大或类型不支持。', 'HOOK_SNAPSHOT_LIMIT')
         untracked.push([name, digest(stat.isSymbolicLink() ? await fs.readlink(file) : await fs.readFile(file))])
       }
-      results[id] = { directory, complete: true, sha256: digest(JSON.stringify({ head, branch, staged: digest(staged), unstaged: digest(unstaged), untracked })) }
+      return [id, { directory, complete: true, sha256: digest(JSON.stringify({ head, branch, staged: digest(staged), unstaged: digest(unstaged), untracked })) }]
     } catch {
-      results[id] = { directory, complete: false }
+      return [id, { directory, complete: false }]
     }
   }
-  return results
+  // Limit Git subprocesses while keeping the original repository order.
+  const results = []
+  for (let i = 0; i < entries.length; i += 3) {
+    results.push(...await Promise.all(entries.slice(i, i + 3).map(read)))
+  }
+  return Object.fromEntries(results)
 }
 
 export function changedRepositories(before, current) {

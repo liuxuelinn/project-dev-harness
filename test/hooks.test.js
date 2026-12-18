@@ -5,6 +5,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { Readable } from 'node:stream'
 import YAML from 'yaml'
 import { cleanupWorkspace, createWorkspace, runCli, TOOL_ROOT, CLI } from '../test-support/helpers.js'
@@ -13,7 +14,7 @@ import { hooksCommand, dispatchHook } from '../src/hooks/commands.js'
 import { bindSession, sessionFile } from '../src/hooks/context.js'
 import { guardStateFiles } from '../src/hooks/policy.js'
 import { manageHooks } from '../src/hooks/install.js'
-import { readJson, withLock } from '../src/hooks/storage.js'
+import { readJson, withLock, withSessionLock } from '../src/hooks/storage.js'
 import { fingerprints, validateRepositoryPaths } from '../src/hooks/evidence.js'
 
 const exec = promisify(execFile)
@@ -149,6 +150,36 @@ test('同一辅助状态并发写入被独占锁拒绝，处理结束释放锁',
   assert.equal(await withLock(root, 'same-session', async () => 'released'), 'released')
 })
 
+test('短时会话冲突排队，回调只执行一次，回调自身的 EEXIST 不重试', async (t) => {
+  const { root } = await fixture(t)
+  let active = false
+  const results = await Promise.all([1, 2, 3, 4].map(id => withSessionLock(root, 'same', async () => {
+    assert.equal(active, false)
+    active = true
+    await sleep(20)
+    active = false
+    return id
+  })))
+  assert.deepEqual(results, [1, 2, 3, 4])
+  let calls = 0
+  await assert.rejects(withSessionLock(root, 'same', async () => {
+    calls++
+    throw Object.assign(new Error('work failed'), { code: 'EEXIST' })
+  }), { code: 'EEXIST' })
+  assert.equal(calls, 1)
+  assert.deepEqual(await fs.readdir(path.join(root, '.harness/hooks/locks')), [])
+})
+
+test('会话等待超时不会删掉已有锁或阻塞其他会话', async (t) => {
+  const { root } = await fixture(t)
+  await withLock(root, 'occupied', async () => {
+    const never = () => assert.fail('must not execute')
+    await assert.rejects(withLock(root, 'occupied', never, { waitMs: 35 }), { code: 'HOOK_SESSION_BUSY' })
+    await assert.rejects(withLock(root, 'occupied', never), { code: 'EEXIST' })
+    assert.equal(await withSessionLock(root, 'other', () => 'ok'), 'ok')
+  })
+})
+
 test('结构化编辑、patch 和明确 shell 写入被阻止，读操作与合法 CLI 不受影响', async (t) => {
   const { workspace, engine, root } = await fixture(t)
   const relative = '.harness/tasks/HOOK-1/task.yaml'
@@ -195,7 +226,12 @@ test('Stop 提示缺口但不强制继续，相同状态不反复提示', async 
 test('通知只在进入待确认或完成时产生，不自动批准', async (t) => {
   const { workspace, engine, root } = await fixture(t)
   await bindSession(engine, workspace, 'codex', 'session-a', 'HOOK-1')
-  await runCli(root, ['require-approval', 'HOOK-1', 'review', '--scope', 'CHECK', '--reason', 'Explicit request'])
+  await runCli(root, ['start-stage', 'HOOK-1', 'CHECK'])
+  await runCli(root, ['record-check', 'HOOK-1', 'environment', '--stage', 'CHECK', '--result', 'passed'])
+  await runCli(root, ['complete-stage', 'HOOK-1', 'CHECK'])
+  await runCli(root, ['start-stage', 'HOOK-1', 'PLAN'])
+  await runCli(root, ['record-artifact', 'HOOK-1', 'plan', 'https://example.com/plan', '--stage', 'PLAN', '--kind', 'url'])
+  await runCli(root, ['complete-stage', 'HOOK-1', 'PLAN'])
   const first = await dispatchHook(engine, workspace, event('PostToolUse'))
   assert.match(first.hookSpecificOutput.additionalContext, /awaiting_user_confirmation/)
   assert.deepEqual(await dispatchHook(engine, workspace, event('PostToolUse')), {})
@@ -219,9 +255,8 @@ test('摘要发现未提交、暂存及未跟踪内容变化，保留独立 revi
   await fs.writeFile(path.join(root, 'web', 'file.txt'), 'unstaged-change')
   await fs.writeFile(path.join(root, 'api', 'new.txt'), 'untracked')
   const drift = await dispatchHook(engine, workspace, event('Stop'))
-  assert.match(drift.systemMessage, /review 代码摘要已变化/)
-  assert.match(drift.systemMessage, /test 代码摘要已变化/)
-  assert.match(drift.systemMessage, /web, api/)
+  assert.match(drift.systemMessage, /代码摘要已变化，涉及审查和测试（web, api）/)
+  assert.equal(drift.systemMessage.match(/web, api/g).length, 1)
   assert.deepEqual(await dispatchHook(engine, workspace, event('Stop')), {})
   await exec('git', ['-C', path.join(root, 'web'), 'add', '.'])
   await hooksCommand(engine, ['snapshot', 'HOOK-1'], { workspace: root, session: 'session-a', label: 'review' })
@@ -340,12 +375,12 @@ test('外部同源已登记 linked worktree 的真实路径可建立摘要，后
   await fs.writeFile(path.join(f.source, 'file.txt'), 'unrelated original checkout')
   assert.ok(!(await dispatchHook(f.engine, f.workspace, event('Stop'))).systemMessage?.includes('代码摘要已变化'))
   await fs.writeFile(path.join(f.directory, 'file.txt'), 'actual worktree update')
-  assert.match((await dispatchHook(f.engine, f.workspace, event('Stop'))).systemMessage, /review 代码摘要已变化.*web/)
+  assert.match((await dispatchHook(f.engine, f.workspace, event('Stop'))).systemMessage, /代码摘要已变化，涉及审查（web）/)
   await hooksCommand(f.engine, ['snapshot', 'HOOK-1'], f.options)
   assert.notEqual((await readJson(f.file)).snapshots.review.fingerprints.web.sha256, before)
   await fs.writeFile(path.join(f.directory, 'untracked.txt'), 'untracked')
   await exec('git', ['-C', f.directory, 'add', 'file.txt'])
-  assert.match((await dispatchHook(f.engine, f.workspace, event('Stop'))).systemMessage, /review 代码摘要已变化.*web/)
+  assert.match((await dispatchHook(f.engine, f.workspace, event('Stop'))).systemMessage, /代码摘要已变化，涉及审查（web）/)
 })
 
 test('外部独立clone、其他源仓库、子目录、伪造登记和符号链接被拒绝且不改快照', async (t) => {
@@ -386,7 +421,7 @@ test('登记反向指针被篡改或失效后，旧快照与每次指纹均不�
     await fs.writeFile(pointer, `${path.join(f.outside, 'forged', '.git')}\n`)
     await assert.rejects(validateRepositoryPaths(f.workspace, { web: f.directory }), { code: 'HOOK_REPOSITORY_INVALID' })
     assert.equal((await fingerprints(f.workspace, { web: f.directory })).web.complete, false)
-    assert.match((await dispatchHook(f.engine, f.workspace, event('Stop'))).systemMessage, /review 代码摘要已变化或无法核验.*web/)
+    assert.match((await dispatchHook(f.engine, f.workspace, event('Stop'))).systemMessage, /无法核验审查（web）的代码摘要/)
     await assert.rejects(hooksCommand(f.engine, ['snapshot', 'HOOK-1'], f.options), { code: 'HOOK_REPOSITORY_INVALID' })
     await fs.writeFile(pointer, original)
     assert.equal((await fingerprints(f.workspace, { web: f.directory })).web.complete, true)

@@ -61,7 +61,7 @@ export function optionalOption(options, key, fallback = null) {
 
 export function actorOption(options, fallback = 'cli') {
   const actor = options.actor ? String(options.actor) : fallback
-  if (!/^(user|cli|agent:[a-z0-9][a-z0-9._-]*|[a-z][a-z0-9._-]*)$/.test(actor)) {
+  if (!/^(user|cli|(?:agent|policy):[a-z0-9][a-z0-9._-]*|[a-z][a-z0-9._-]*)$/.test(actor)) {
     throw new HarnessError(`非法 actor：${actor}`, 'CLI_ARGUMENT_INVALID')
   }
   return actor

@@ -1,0 +1,168 @@
+schema_version: 1
+artifacts:
+  branch:
+    name: 任务分支
+    description: 基于最新 origin/master 创建的任务分支名称或引用。
+    allowed_kinds:
+      - text
+      - url
+  requirement_document:
+    name: 需求说明文档
+    description: 已确认的需求目标、痛点、业务场景、范围边界与验收标准；必须为任务文档目录中的独立需求说明.md。
+    allowed_kinds:
+      - path
+    file_validation:
+      filename: 需求说明.md
+  implementation_plan:
+    name: 需求实现方案
+    description: 基于需求说明及最新主干调研的实现方案；必须为任务文档目录中的独立需求实现方案.md，按原有plan门禁由用户确认。
+    allowed_kinds:
+      - path
+    file_validation:
+      filename: 需求实现方案.md
+    requires_artifacts:
+      - requirement_document
+  prototype_source:
+    name: 原型源文件
+    description: 可继续编辑和恢复的项目原技术栈原型源码或源码说明清单，含实际文件、源码及引用组件版本/哈希、模拟数据边界、启动命令和路由；预览链接不作为唯一恢复依据。
+    allowed_kinds:
+      - path
+      - url
+  acceptance_criteria:
+    name: 实现前关键验收标准
+    description: 实现前的高层验收目标和候选场景，可引用方案；不提前展开正式测试用例，不替代S6P测试场景确认。
+    allowed_kinds:
+      - path
+      - url
+  ui_reference_contract:
+    name: UI 参照与复用约定
+    description: 目标区域/状态对应的参考页面或原型版本、组件与样式、复用决定和具体验收预期。
+    allowed_kinds:
+      - path
+      - url
+  code_review_report:
+    name: 代码审查报告
+    description: 记录审查发现、修复结果、验证结果和干净复审结论的报告。
+    allowed_kinds:
+      - path
+      - url
+  test_cases:
+    name: 测试用例
+    description: 仅针对用户已确认的场景设计最小充分用例，关联场景ID、适用测试类型、验证层与执行批次；保留稳定用例/参数ID及main_flow选择。
+    allowed_kinds:
+      - path
+      - url
+  main_flow_test_report:
+    name: 主流程测试报告
+    description: 仅对S6主流程标记项记录实际版本、逐项结果和证据、主要链路结论及全量剩余范围；不代表全量通过。
+    allowed_kinds:
+      - path
+      - url
+  test_report:
+    name: 测试报告
+    description: 全量按唯一用例/参数/断言汇总，区分新执行、有效主流程证据复用、受影响复验和未验证；分开功能、视觉、产品一致性的适用性及结果，关联用例/需求/参考与实际代码版本、真实观测和证据，明确未验证与不适用项。
+    allowed_kinds:
+      - path
+      - url
+  test_case_review_report:
+    name: 测试用例评审报告
+    description: 记录用例及来源版本、覆盖与验证能力缺口、补充结果和可执行性判定；不能用建议措辞替代门禁结论。
+    allowed_kinds:
+      - path
+      - url
+  final_code_review_report:
+    name: 最终代码审查报告
+    description: 测试完成后的最终审查、必要修复和复验结论。
+    allowed_kinds:
+      - path
+      - url
+  solution_document:
+    name: 方案归档文档
+    description: 汇总最终实现、验证和交付信息的归档文档。
+    allowed_kinds:
+      - path
+      - url
+  master_mr:
+    name: Master 合并请求
+    description: 面向 master 分支的最终合并请求地址。
+    allowed_kinds:
+      - url
+  test_scenarios:
+    name: 测试场景清单
+    description: 正式用例设计和实际测试的范围基线；列稳定场景ID、需求/改动依据、具体预期、覆盖边界和明确不测项，反查必要风险与过度扩张。独立文档仅维护场景范围，不混写后续用例、执行日志或结果。
+    allowed_kinds:
+      - path
+    file_validation:
+      filename: 测试场景.md
+checks:
+  review_clean:
+    name: 最终复审无遗留问题
+    description: 当前修订的最终独立复审已经收敛，所有级别的有效发现均已解决，没有未裁定发现；报告明确版本、修复和验证证据。仅P0/P1清零、达到修复轮数上限或存在未验证修复均不能通过。执行者核验真实性，CLI仅校验检查结果与报告记录。
+  main_flow_selection:
+    name: 主流程用例选择评审
+    description: 全量用例逐项标记主流程，非空最小充分集合覆盖主要链路及本次主要逻辑；通常不展开细节、并发、权限，但任务以此为目标时必须入选，必要依赖可执行。
+  main_flow_test:
+    name: 主流程测试
+    description: 已选择的主流程用例/参数/断言在可追踪版本的实际环境全部通过并关联证据；失败、准备完成或未验证不能记通过，不代表全量通过。
+  sg_cli:
+    name: sg-cli 可用性
+    description: sg-cli 已安装且当前环境可以正常调用。
+  prototype_review:
+    name: 原型评审
+    description: 当前版本原型已在真实浏览器完成适用页面、状态、交互、视觉和产品复用检查，并关联评审证据；模拟数据原型不代表实际产品验收。
+  implementation:
+    name: 实现检查
+    description: 已按确认方案实现代码并完成适用的静态或局部验证。
+  code_review:
+    name: 代码审查
+    description: 代码审查与修复闭环完成，严重问题已经清零。
+  test_environment:
+    name: 测试环境验证
+    description: 已评审的核心功能用例在指定且修订可追踪的测试或联调环境完成；不代表视觉或产品一致性通过。
+  test_case_review:
+    name: 用例评审门禁
+    description: 核对用例均映射已确认场景、适用测试类型与预期有依据，并完成执行前合并/参数化/复用/验证层调整及反向覆盖检查；核心缺口未清或越界不得通过。同一报告完成覆盖与精简评审，不新增重复评审轮次。
+  visual_acceptance:
+    name: 视觉验收与适用性判定
+    description: UI 适用时已查看真实渲染并对照确认参考；无 UI 影响时仅表示不适用判定完成，summary 明示 applicability=not_applicable 和依据，不能计为视觉通过。缺工具不是不适用。
+  product_consistency:
+    name: 产品一致性验收与适用性判定
+    description: UI 适用时已对照确认约定验证文案、状态显隐、操作语义和组件惯例；无 UI 影响时仅表示不适用判定完成，summary 明示 applicability=not_applicable 和依据。关联真实报告。
+  final_code_review:
+    name: 最终代码审查
+    description: 测试完成后的最终代码审查与必要修复已经完成。
+  post_review_verification:
+    name: 审查后复验
+    description: 最终审查后的受影响测试已经重跑，或已确认原测试结果仍然有效。
+  product_report_check:
+    name: 方案文档技能与校验门禁
+    description: 已按 product-report 技能规范生成完整方案文档（含覆盖清单 report-coverage.json 及最终公示口径），并通过 check_report.py 校验；禁止跳过 product-report 直接手写简版归档替代。关联真实文档路径。
+  screenshot_annotation_check:
+    name: 方案截图红框标注门禁
+    description: "UI 适用时，方案文档内所有改动/重点截图均已按 product-report/references/screenshot-spec.md 保留原图另存 *-标注.*，完成 2.5px dashed #FF3B30 红色虚线框与右上角红底白字编号气泡标注，正文仅引用标注版并在图下方附「红框①：……」图例，且逐图目视检查无遮挡；无 UI 改动时仅表示不适用判定完成，summary 明示 applicability=not_applicable 和依据。"
+  delivery:
+    name: 交付检查
+    description: 最终交付门禁、提交状态和合并请求信息已经核验。
+approvals:
+  main_flow_test:
+    name: 主流程结果及进入全量测试确认
+    description: 主流程完成并展示结果、风险和全量剩余范围后，由真实用户明确确认才可进入S7；持续推进或测试服预授权不能代替本次确认。
+    actor: user
+  plan:
+    name: 方案确认
+    description: 用户明确确认需求实现方案后才允许继续。
+    actor: user
+  prototype:
+    name: 原型确认
+    description: 用户明确确认展示的原型及版本后才允许进入S4正式产品功能开发；S3内允许隔离的原型代码及模拟适配。
+    actor: user
+  code_review:
+    name: 代码审查结果确认
+    description: 兼容历史审批记录；S5不再自动申请此审批，review_clean通过且报告与其他检查齐全后直接推进。显式登记的待审批仍需真实用户决定。
+    actor: user
+  test_scenarios:
+    name: 测试场景用户确认
+    description: 真实用户明确确认当前测试场景清单及范围版本后，才可进入S6设计正式用例；持续推进授权、用例评审、agent或总控自主决定不代替该确认。
+    actor: user
+    content_artifacts:
+      - test_scenarios

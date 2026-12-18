@@ -1,5 +1,6 @@
 import { migrateProfileState, profileMigrationChanged } from './profile-migration.js'
 import { HarnessError, invariant } from '../errors.js'
+import { canAutoSkipLegacyPrototypeStage } from '../workflow/gates.js'
 
 function initialState(taskId) {
   return {
@@ -167,7 +168,7 @@ function applyEvent(state, event) {
         invariant(payload.runtime_skip === true, `${payload.stage} 缺少运行时跳过标记。`, 'EVENT_DOMAIN_INVALID')
         const autoSkipPrototype = event.actor === 'agent:codex'
           && payload.auto_skip === true
-          && payload.stage === 'S3'
+          && canAutoSkipLegacyPrototypeStage(state, payload.stage)
           && ['no-ui-change', 'simple-existing-layout'].includes(payload.assessment)
         invariant(event.actor === 'user' || autoSkipPrototype, `${payload.stage} 的跳过来源无效。`, 'EVENT_DOMAIN_INVALID')
         // New runtime skip events explicitly preserve the user's confirmation fact.
@@ -220,7 +221,11 @@ function applyEvent(state, event) {
       stage.status = 'pending'
       stage.skipped_at = null
       stage.skip_reason = null
-      for (const revokedStageId of revoked) {
+      const inProgressAfter = state.selected_stages
+        .slice(stageIndex + 1)
+        .filter((id) => state.stages[id]?.status === 'in_progress')
+      const stagesToReset = [...new Set([payload.stage, ...revoked, ...inProgressAfter])]
+      for (const revokedStageId of stagesToReset) {
         const revokedStage = getStage(state, revokedStageId)
         revokedStage.status = 'pending'
         revokedStage.started_at = null
@@ -360,6 +365,7 @@ function applyEvent(state, event) {
         result: payload.result,
         evidence: payload.evidence ?? null,
         summary: payload.summary ?? null,
+        ...(payload.content_binding ? { content_binding: payload.content_binding } : {}),
         recorded_at: event.occurred_at,
       })
       break

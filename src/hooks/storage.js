@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { invariant } from '../errors.js'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { HarnessError, invariant } from '../errors.js'
 
 export const digest = (value) => createHash('sha256').update(value).digest('hex')
 export const inside = (root, target) => {
@@ -45,15 +46,36 @@ export async function atomicJson(file, value) {
   }
 }
 
+// Only session writers queue. Installation locks still fail immediately.
+export function withSessionLock(root, key, work) {
+  return withLock(root, key, work, { waitMs: 3000 })
+}
+
+async function acquire(lock, waitMs) {
+  const deadline = performance.now() + waitMs
+  let delay = 15
+  for (;;) {
+    try {
+      return await fs.open(lock, 'wx', 0o600)
+    } catch (error) {
+      if (error.code !== 'EEXIST' || !waitMs) throw error
+      const remaining = deadline - performance.now()
+      if (remaining <= 0) throw new HarnessError('同一会话仍在处理其他操作，等待会话锁超时。', 'HOOK_SESSION_BUSY')
+      // Spread simultaneous tool completions across retries.
+      await sleep(Math.min(remaining, delay * (1 + Math.random())))
+      delay = Math.min(delay * 2, 80)
+    }
+  }
+}
+
 export async function withLock(root, key, work, options = {}) {
   const directory = options.directory ?? path.join(root, '.harness', 'hooks', 'locks')
   await safeDirectory(root, directory)
   const lock = path.join(directory, `${digest(key)}.lock`)
-  let handle
+  const handle = await acquire(lock, options.waitMs ?? 0)
   try {
-    handle = await fs.open(lock, 'wx', 0o600)
     return await work()
   } finally {
-    if (handle) { await handle.close(); await fs.rm(lock, { force: true }) }
+    try { await handle.close() } finally { await fs.rm(lock, { force: true }) }
   }
 }

@@ -62,12 +62,13 @@ function approvalOwner(config, name) {
   return config.stages.find((stage) => (stage.approvals_after ?? []).includes(name))
 }
 
-// S2's plan approval is a content approval for both user-facing documents.
-// Keep this derived from the stage contract so older presets without the new
-// document pair retain their existing approval behavior.
+// Explicit content bindings are opt-in. Keep the legacy S2 document-pair
+// inference so existing presets retain their original approval behavior.
 export function approvalContentArtifacts(config, name) {
   const owner = approvalOwner(config, name)
   if (!owner) return []
+  const declared = config.evidenceCatalog.approvals[name]?.content_artifacts
+  if (declared) return declared
   const required = new Set(owner.required_artifacts ?? [])
   const documents = ['requirement_document', 'implementation_plan']
     .filter((type) => required.has(type) && config.evidenceCatalog.artifacts[type]?.file_validation)
@@ -121,7 +122,7 @@ export async function assertRequiredApprovalContentCurrent(config, workspace, st
       const types = approvalContentArtifacts(config, name)
       if (!approval || approval.status !== 'granted' || types.length === 0) continue
       invariant(approval.content_confirmation?.mode === 'full_artifact_content',
-        `${name} 必须记录用户已完整确认需求说明和实现方案内容。`, 'APPROVAL_CONTENT_CONFIRMATION_REQUIRED')
+        `${name} 必须记录用户对其绑定产物内容的明确确认。`, 'APPROVAL_CONTENT_CONFIRMATION_REQUIRED')
       const owner = approvalOwner(config, name)
       const current = await artifactSnapshots(config, workspace, state, owner.id, types)
       const confirmed = approval.content_confirmation.artifacts
@@ -130,7 +131,9 @@ export async function assertRequiredApprovalContentCurrent(config, workspace, st
         && confirmed.every((item, index) => item.type === current[index].type
           && item.path === current[index].path
           && item.sha256 === current[index].sha256),
-      `${name} 确认后文档内容已变化，必须重新展示完整文档并重新确认。`, 'APPROVAL_CONTENT_STALE')
+      config.evidenceCatalog.approvals[name]?.content_artifacts
+        ? `${name} 确认后文档内容已变化，必须展示当前内容及变更差异并重新取得用户确认。`
+        : `${name} 确认后文档内容已变化，必须重新展示完整文档并重新确认。`, 'APPROVAL_CONTENT_STALE')
     }
   }
 }
@@ -152,4 +155,60 @@ export async function assertGrantedApprovalContentCurrent(config, workspace, sta
         && item.sha256 === current[index].sha256),
     `${name} 确认后文档内容已变化，必须重新确认。`, 'APPROVAL_CONTENT_STALE')
   }
+}
+
+export function checkContentArtifacts(config, checkName) {
+  return config.evidenceCatalog.checks[checkName]?.content_artifacts ?? []
+}
+
+export async function createCheckContentBinding(config, workspace, state, stageId, checkName) {
+  const types = checkContentArtifacts(config, checkName)
+  if (types.length === 0) return null
+  const snapshots = await artifactSnapshots(config, workspace, state, stageId, types)
+  return {
+    mode: 'full_artifact_content',
+    artifacts: snapshots,
+  }
+}
+
+export async function assertCheckContentCurrent(config, workspace, state, stageIds) {
+  for (const stageId of stageIds) {
+    if (state.stages[stageId]?.status === 'skipped') continue
+    const stageDef = config.stages.find((item) => item.id === stageId)
+    for (const checkName of stageDef?.required_checks ?? []) {
+      const types = checkContentArtifacts(config, checkName)
+      if (types.length === 0) continue
+      const latest = [...state.checks]
+        .reverse()
+        .find((item) => item.stage === stageId && item.name === checkName && item.invalidated !== true)
+      invariant(latest?.result === 'passed', `${stageId} 检查 ${checkName} 尚未通过。`, 'CHECK_REQUIRED')
+      const bound = latest.content_binding?.artifacts
+      if (!latest.content_binding) {
+        const allApprovalsGranted = (stageDef?.approvals_after ?? []).length > 0
+          && (stageDef.approvals_after ?? []).every((name) => state.approvals[name]?.status === 'granted')
+        if (state.stages[stageId]?.status === 'completed' && allApprovalsGranted) {
+          continue
+        }
+      }
+      invariant(
+        latest.content_binding?.mode === 'full_artifact_content' && Array.isArray(bound),
+        `${checkName} 缺少绑定文档版本指纹，请重新登记 ${checkName}。`,
+        'CHECK_CONTENT_BINDING_REQUIRED',
+      )
+      const current = await artifactSnapshots(config, workspace, state, stageId, types)
+      invariant(
+        bound.length === current.length
+        && bound.every((item, index) => item.type === current[index].type
+          && item.path === current[index].path
+          && item.sha256 === current[index].sha256),
+        `${checkName} 登记后绑定文档内容已变化，必须针对最新版文档重新完成评审并登记 ${checkName}。`,
+        'CHECK_CONTENT_STALE',
+      )
+    }
+  }
+}
+
+export async function assertCompletedCheckContentCurrent(config, workspace, state) {
+  const completedStages = state.selected_stages.filter((id) => state.stages[id]?.status === 'completed')
+  return assertCheckContentCurrent(config, workspace, state, completedStages)
 }

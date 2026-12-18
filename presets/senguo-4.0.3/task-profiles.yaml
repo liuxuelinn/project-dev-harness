@@ -1,0 +1,56 @@
+schema_version: 1
+profiles:
+  standard:
+    name: 标准需求（默认，无新页面原型）
+    stages:
+      - S1
+      - S3
+      - S4
+      - S5
+    skipped:
+      S2: 标准需求不涉及新页面或复杂交互原型，沿用现有页面骨架。
+  full-ui:
+    name: 完整需求（含新页面/大交互原型）
+    stages:
+      - S1
+      - S2
+      - S3
+      - S4
+      - S5
+    skipped: {}
+  hotfix:
+    name: 紧急修复/小改动
+    stages:
+      - S3
+      - S4
+      - S5
+    skipped:
+      S1: 紧急修复或明确小改动无需独立方案文档，直接基于主干拉分支定位修复；若定位发现涉及 Schema 变更、多端联动、资金/权限高风险或重大业务取舍，立即暂停编码，在任务目录补齐 `方案文档.md` 并执行 `implementation-plan-review` 取得用户书面确认后再继续（或改建 `standard` 任务）。
+      S2: 紧急修复不涉及页面原型设计。
+  docs-only:
+    name: 仅文档需求
+    stages:
+      - S1
+      - S5
+    skipped:
+      S2: 仅文档任务不涉及原型设计。
+      S3: 仅文档任务不涉及代码开发与审查。
+      S4: 仅文档任务不涉及运行时验证。
+  full-stack:
+    name: 全栈需求（兼容别名，同 full-ui）
+    stages:
+      - S1
+      - S2
+      - S3
+      - S4
+      - S5
+    skipped: {}
+  backend-only:
+    name: 仅后端需求（兼容别名，同 standard）
+    stages:
+      - S1
+      - S3
+      - S4
+      - S5
+    skipped:
+      S2: 仅后端需求不涉及页面原型设计。

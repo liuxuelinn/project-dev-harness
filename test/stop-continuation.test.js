@@ -150,7 +150,12 @@ test('已完成、越过授权范围、待审批、阻塞、无效状态和计�
 
 test('真正待审批时 Stop 不绕过门禁，审批事件不被伪造', async (t) => {
   const f = await fixture(t)
-  await runCli(f.root, ['require-approval', 'CONT-1', 'review', '--scope', 'CHECK', '--reason', 'Needs user'])
+  await runCli(f.root, ['start-stage', 'CONT-1', 'CHECK'])
+  await runCli(f.root, ['record-check', 'CONT-1', 'environment', '--stage', 'CHECK', '--result', 'passed'])
+  await runCli(f.root, ['complete-stage', 'CONT-1', 'CHECK'])
+  await runCli(f.root, ['start-stage', 'CONT-1', 'PLAN'])
+  await runCli(f.root, ['record-artifact', 'CONT-1', 'plan', 'https://example.com/plan', '--stage', 'PLAN', '--kind', 'url'])
+  await runCli(f.root, ['complete-stage', 'CONT-1', 'PLAN'])
   assert.equal((await dispatchHook(f.engine, f.workspace, stop(1))).decision, undefined)
   const status = JSON.parse((await runCli(f.root, ['status', 'CONT-1', '--json'])).stdout)
   assert.equal(status.approvals.review.status, 'pending')

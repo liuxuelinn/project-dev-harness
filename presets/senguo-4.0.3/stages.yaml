@@ -1,0 +1,49 @@
+schema_version: 2
+source:
+  name: senguo-development-flow
+  version: 4.0.3
+stages:
+  - id: S1
+    name: 探索与方案
+    required_artifacts:
+      - branch
+      - solution_plan
+    required_checks:
+      - plan_review
+    approvals_after:
+      - plan
+    allow_user_skip: true
+  - id: S2
+    name: 原型设计与确认
+    required_artifacts:
+      - prototype_source
+    required_checks:
+      - prototype_review
+    approvals_after:
+      - prototype
+    allow_user_skip: true
+  - id: S3
+    name: 开发与审查闭环
+    required_artifacts:
+      - code_review_report
+    required_checks:
+      - implementation
+      - review_clean
+    allow_user_skip: true
+  - id: S4
+    name: 分层验证闭环
+    required_artifacts:
+      - verification_record
+    required_checks:
+      - test_environment
+      - visual_acceptance
+    allow_user_skip: true
+  - id: S5
+    name: 终审与交付
+    required_artifacts:
+      - master_mr
+    required_checks:
+      - product_report_check
+      - mr_wip_format_check
+      - delivery
+    allow_user_skip: true

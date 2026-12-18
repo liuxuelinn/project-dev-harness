@@ -6,9 +6,14 @@ import { randomUUID } from 'node:crypto'
 import { invariant } from '../errors.js'
 import { atomicJson, digest, inside, readJson, readText, safeDirectory, withLock } from './storage.js'
 import { codexHookGroups, HOOK_VERSION } from '../../adapters/codex/hooks/config.js'
+import { antigravityHookConfig, ANTIGRAVITY_HOOK_VERSION } from '../../adapters/antigravity/hooks/config.js'
 
 export function codexHomePath(value) {
   return path.resolve(value || process.env.CODEX_HOME || path.join(os.homedir(), '.codex'))
+}
+
+export function antigravityConfigPath(value) {
+  return path.resolve(value || process.env.ANTIGRAVITY_CONFIG_HOME || path.join(os.homedir(), '.gemini', 'config'))
 }
 
 export async function installedRuntime(codexHome, runtimeHome) {
@@ -18,8 +23,80 @@ export async function installedRuntime(codexHome, runtimeHome) {
   return Array.isArray(manifest?.runtime_homes) && manifest.runtime_homes.includes(runtime)
 }
 
-export async function manageHooks({ workspace, toolRoot, codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex') }, action, options = {}) {
-  invariant((options.adapter ?? 'codex') === 'codex', '第一版 Hook 仅支持 Codex。', 'HOOK_ADAPTER_UNSUPPORTED')
+async function manageAntigravityHooks({ workspace, toolRoot, antigravityHome }, action, options = {}) {
+  const global = Boolean(options.global)
+  invariant(!global || options.target === undefined, '--global 与 --target 不能同时使用。', 'HOOK_SCOPE_INVALID')
+  const configRoot = antigravityConfigPath(antigravityHome)
+  const root = global ? configRoot : workspace.root
+  const target = global ? path.join(configRoot, 'plugins', 'project-dev-harness') : path.resolve(root, options.target ?? '.')
+  invariant(inside(root, target), 'Hook 安装目标必须位于配置目录或工作空间内。', 'HOOK_PATH_INVALID')
+  const directory = global ? target : path.join(target, '.agents')
+  const file = path.join(directory, 'hooks.json')
+  const expected = antigravityHookConfig(toolRoot, global ? null : root)
+  const entryKey = 'project-dev-harness'
+
+  const inspect = async () => {
+    const stat = await fs.lstat(directory).catch((e) => { if (e.code === 'ENOENT') return null; throw e })
+    invariant(!stat?.isSymbolicLink(), 'Antigravity Hook 目录不能是符号链接。', 'HOOK_PATH_INVALID')
+    const original = await readText(file)
+    const config = original === null ? {} : JSON.parse(original)
+    invariant(config && typeof config === 'object' && !Array.isArray(config), 'hooks.json 必须是对象。', 'HOOK_CONFIG_INVALID')
+    return { original, config }
+  }
+
+  if (action === 'doctor') {
+    const { config } = await inspect()
+    const installed = Object.hasOwn(config, entryKey)
+    const current = installed && isDeepStrictEqual(config[entryKey], expected[entryKey])
+    return {
+      adapter: 'antigravity',
+      scope: global ? 'global' : 'project',
+      installed,
+      intact: current,
+      current,
+      hook_version: ANTIGRAVITY_HOOK_VERSION,
+      config_file: file,
+      discovery: global
+        ? '通过 Antigravity 全局插件 ~/.gemini/config/plugins/project-dev-harness/hooks.json 自动生效；从事件 cwd 向上识别 Workspace。'
+        : '项目级 .agents/hooks.json 配置。',
+    }
+  }
+
+  invariant(['install', 'update', 'uninstall'].includes(action), '未知 Hook 安装动作。', 'HOOK_ACTION_INVALID')
+  const lockRoot = global ? configRoot : root
+  const lockDir = global ? path.join(configRoot, 'plugins', 'project-dev-harness', '.locks') : path.join(root, '.harness', 'hooks', 'locks')
+  await fs.mkdir(lockRoot, { recursive: true })
+  return withLock(lockRoot, `antigravity-install:${target}`, async () => {
+    await safeDirectory(lockRoot, directory)
+    const { original, config } = await inspect()
+    if (action === 'uninstall') {
+      if (!Object.hasOwn(config, entryKey)) return { adapter: 'antigravity', scope: global ? 'global' : 'project', changed: false, config_file: file }
+      delete config[entryKey]
+      if (Object.keys(config).length === 0) await fs.rm(file, { force: true })
+      else await atomicJson(file, config)
+      return { adapter: 'antigravity', scope: global ? 'global' : 'project', changed: true, config_file: file }
+    }
+    if (Object.hasOwn(config, entryKey) && isDeepStrictEqual(config[entryKey], expected[entryKey])) {
+      return { adapter: 'antigravity', scope: global ? 'global' : 'project', changed: false, config_file: file, hook_version: ANTIGRAVITY_HOOK_VERSION }
+    }
+    invariant(await readText(file) === original, '安装期间配置已变化，请重试。', 'HOOK_INSTALL_CONFLICT')
+    config[entryKey] = expected[entryKey]
+    await atomicJson(file, config)
+    return {
+      adapter: 'antigravity',
+      scope: global ? 'global' : 'project',
+      changed: true,
+      config_file: file,
+      hook_version: ANTIGRAVITY_HOOK_VERSION,
+      next: 'Antigravity 将从下一轮对话自动加载插件 hooks.json。',
+    }
+  }, { directory: lockDir })
+}
+
+export async function manageHooks({ workspace, toolRoot, codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), antigravityHome }, action, options = {}) {
+  const adapter = options.adapter ?? 'codex'
+  if (adapter === 'antigravity') return manageAntigravityHooks({ workspace, toolRoot, antigravityHome }, action, options)
+  invariant(adapter === 'codex', 'Hook 仅支持 codex/antigravity。', 'HOOK_ADAPTER_UNSUPPORTED')
   const global = Boolean(options.global)
   invariant(!global || options.target === undefined, '--global 与 --target 不能同时使用。', 'HOOK_SCOPE_INVALID')
   const home = codexHomePath(codexHome)

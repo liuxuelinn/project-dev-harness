@@ -13,16 +13,16 @@ import { fingerprints, repositoryPaths, validateRepositoryPaths } from './eviden
 export const NO_PROGRESS_LIMIT = 2
 export const DEFAULT_CONTINUATION_LIMIT = 20
 
-function interruptFile(workspace, session) {
-  return path.join(workspace.root, '.harness', 'hooks', 'interrupts', path.basename(sessionFile(workspace, 'codex', session)))
+function interruptFile(workspace, session, adapter = 'codex') {
+  return path.join(workspace.root, '.harness', 'hooks', 'interrupts', path.basename(sessionFile(workspace, adapter, session)))
 }
 
-export async function interruptVersion(workspace, session) {
-  return (await readJson(interruptFile(workspace, session)))?.version ?? null
+export async function interruptVersion(workspace, session, adapter = 'codex') {
+  return (await readJson(interruptFile(workspace, session, adapter)))?.version ?? null
 }
 
-export async function markInterrupted(workspace, session) {
-  const file = interruptFile(workspace, session)
+export async function markInterrupted(workspace, session, adapter = 'codex') {
+  const file = interruptFile(workspace, session, adapter)
   await safeDirectory(workspace.root, path.dirname(file))
   // Independent of the Stop lock: a slow validation must not swallow interruption.
   await atomicJson(file, { version: randomUUID() })
@@ -127,7 +127,7 @@ async function continuationRepositories(workspace, state, previous, options) {
   ]))
 }
 
-export async function configureContinuation(workspace, loaded, saved, session, action, options) {
+export async function configureContinuation(workspace, loaded, saved, session, action, options, adapter = 'codex') {
   if (action === 'status') return { task_id: saved.task_id, continuation: saved.continuation ?? null }
   invariant(['enable', 'pause', 'wait'].includes(action), '续跑操作只能是 enable/pause/wait/status。', 'HOOK_CONTINUATION_ACTION_INVALID')
   if (action !== 'enable') {
@@ -159,7 +159,7 @@ export async function configureContinuation(workspace, loaded, saved, session, a
       && previous.preset_fingerprint === state.preset.fingerprint,
     '没有新的用户输入，不能扩大续跑范围或重置预算。', 'HOOK_CONTINUATION_RESET_REQUIRED')
     invariant(previous.mode !== 'paused', '自动续跑已暂停；核验新的用户继续指令后才能重新启用。', 'HOOK_CONTINUATION_RESET_REQUIRED')
-    invariant(await interruptVersion(workspace, session) === previous.interrupt_version,
+    invariant(await interruptVersion(workspace, session, adapter) === previous.interrupt_version,
       '用户已中断，需新的用户继续指令。', 'HOOK_CONTINUATION_RESET_REQUIRED')
     const changedIds = Object.keys(repositories).filter((id) => repositories[id] !== previous.repositories[id])
     if (changedIds.length) {
@@ -184,7 +184,7 @@ export async function configureContinuation(workspace, loaded, saved, session, a
   const observation = await progressSnapshot(workspace, state, repositories)
   saved.continuation = { mode: 'enabled', source, user_epoch: epoch, through_stage: through,
     stages: state.selected_stages.slice(current, end + 1), preset_fingerprint: state.preset.fingerprint,
-    interrupt_version: await interruptVersion(workspace, session), repositories,
+    interrupt_version: await interruptVersion(workspace, session, adapter), repositories,
     limit, continued: 0, no_progress: 0, last_progress_snapshot: mergeReliableProgress(null, observation).snapshot,
     last_outcome: 'enabled',
   }
@@ -201,7 +201,7 @@ function appearsToAwaitInput(text) {
   })
 }
 
-export async function continuationDecision(workspace, loaded, saved, input) {
+export async function continuationDecision(workspace, loaded, saved, input, adapter = 'codex') {
   const grant = saved.continuation
   const { state, config } = loaded
   if (!grant || grant.mode !== 'enabled') return {}
@@ -210,7 +210,7 @@ export async function continuationDecision(workspace, loaded, saved, input) {
     if (pause) { grant.mode = 'paused'; delete grant.generated_prompt_hash }
     return warning ? { systemMessage: warning } : {}
   }
-  if (await interruptVersion(workspace, input.session_id) !== grant.interrupt_version) return stop('interrupted', null, true)
+  if (await interruptVersion(workspace, input.session_id, adapter) !== grant.interrupt_version) return stop('interrupted', null, true)
   if (input.permission_mode === 'plan') return stop('plan_mode')
   if (state.status !== 'active' || !state.current_stage) return stop('completed', null, true)
   if (state.task_status !== 'executing'
@@ -236,10 +236,11 @@ export async function continuationDecision(workspace, loaded, saved, input) {
   delete grant.last_progress
   if (grant.no_progress >= NO_PROGRESS_LIMIT) return stop('no_progress', 'Harness：连续两轮未发现代码、文档或阶段结果进展，已停止自动续跑。', true)
   // Check again after potentially slow Git/document reads.
-  if (await interruptVersion(workspace, input.session_id) !== grant.interrupt_version) return stop('interrupted', null, true)
+  if (await interruptVersion(workspace, input.session_id, adapter) !== grant.interrupt_version) return stop('interrupted', null, true)
   grant.continued += 1
   grant.last_outcome = 'continued'
-  const reason = `【dev-harness 自动续跑 ${grant.continued}/${grant.limit}】任务 ${state.task_id} 仍处于 ${state.current_stage}，原授权截至 ${grant.through_stage}，来源：${grant.source}。请重新读取当前状态和阶段契约，继续完成已有授权范围内的下一步；本提示不构成新审批或新授权，不得越过审批、阻塞或阶段门禁。确需用户输入时先使用 hooks continuation wait --session ${JSON.stringify(input.session_id)} --reason <实际原因>，再说明问题；原范围完成或用户暂停时使用 hooks continuation pause --session <同一ID> --reason <原因>。不要仅汇报仍在继续就结束；若没有可执行的已授权工作，请如实记录原因后停止。`
+  const adapterFlag = adapter === 'codex' ? '' : ` --adapter ${adapter}`
+  const reason = `【dev-harness 自动续跑 ${grant.continued}/${grant.limit}】任务 ${state.task_id} 仍处于 ${state.current_stage}，原授权截至 ${grant.through_stage}，来源：${grant.source}。请重新读取当前状态和阶段契约，继续完成已有授权范围内的下一步；本提示不构成新审批或新授权，不得越过审批、阻塞或阶段门禁。确需用户输入时先使用 hooks continuation wait${adapterFlag} --session ${JSON.stringify(input.session_id)} --reason <实际原因>，再说明问题；原范围完成或用户暂停时使用 hooks continuation pause${adapterFlag} --session <同一ID> --reason <原因>。不要仅汇报仍在继续就结束；若没有可执行的已授权工作，请如实记录原因后停止。`
   grant.generated_prompt_hash = digest(reason)
   return { decision: 'block', reason }
 }

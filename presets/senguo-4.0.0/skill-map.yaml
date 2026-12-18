@@ -1,0 +1,79 @@
+schema_version: 2
+stages:
+  S1:
+    instructions: "前置确认 sg-cli 可用并基于最新 origin/master 创建任务分支（登记 branch）。读取需求材料/BBS（按需用 demand-analysis-investigator）并基于最新 origin/master 深读代码；中大需求或有架构取舍时自动调用 multi_model_review brainstorm 做多模型脑暴。输出单一文档 `方案文档.md`（合并需求目标、现状链路、改动点、核心验收场景与边界、UI参考及数据库 Schema 变更清单），登记 solution_plan，等待用户明确确认方案与每项 Schema 变更（plan 审批）后方可进入编码。"
+    skills:
+      - gitflow
+      - demand-analysis-investigator
+      - requirement-implementation-plan
+      - test-case-design
+    outputs:
+      artifacts:
+        - branch
+        - solution_plan
+      checks: []
+    approvals:
+      - plan
+  S2:
+    instructions: "仅新页面或大交互改版执行。应用 design-standard 核对同产品同端参考组件与样式，使用 web-prototype-design 基于目标项目原技术栈和隔离模拟数据交付可运行原型，在真实浏览器核验关键状态与交互。登记 prototype_source 与 prototype_review，展示给用户确认（prototype 审批）后进入 S3。"
+    skills:
+      - design-standard
+      - web-prototype-design
+    outputs:
+      artifacts:
+        - prototype_source
+      checks:
+        - prototype_review
+    approvals:
+      - prototype
+  S3:
+    instructions: "依据已确认方案（hotfix 画像在此直接拉分支并定位）实现前后端代码。后端严格执行 backend-change-guard 与 db-datasize-guard，前端执行 design-standard。完成后运行定向单测/静态检查（登记 implementation），再通过 iterative-code-review（优先多模型盲审引擎）执行干净上下文审查并修复所有有效问题至收敛，登记 code_review_report 与 review_clean。"
+    skills:
+      - design-standard
+      - backend-change-guard
+      - db-datasize-guard
+      - iterative-code-review
+      - code-review-excellence
+    outputs:
+      artifacts:
+        - code_review_report
+      checks:
+        - implementation
+        - review_clean
+    approvals: []
+    review:
+      controller_skill: iterative-code-review
+      default_review_skill: code-review-excellence
+      repository_skill_candidates:
+        - .agents/skills/review/SKILL.md
+        - .codex/skills/review/SKILL.md
+        - .claude/skills/review/SKILL.md
+      max_fix_rounds: 5
+      require_preflight_confirmation: true
+  S4:
+    instructions: "基于方案文档核心验收场景与真实 diff，一步生成精简高覆盖测试清单（内置去重反查与主流程标记）。默认采用本地前端连测试服后端（按需自动发布后端测试服并准备最小数据/登录态），自主按“先主流程 → 后核心边界与回归”闭环执行，遇问题归并修复复验；仅在真实业务歧义、真机/账号缺口或环境硬阻塞时暂停询问。将用例、实测结果、截图/日志证据汇总到 `验证记录.md`（登记 verification_record），分别登记 test_environment 与 visual_acceptance（纯后端在 summary 标明 applicability=not_applicable）。"
+    skills:
+      - test-case-design
+      - local-front-backend-test-loop
+      - api-regression-test
+    outputs:
+      artifacts:
+        - verification_record
+      checks:
+        - test_environment
+        - visual_acceptance
+    approvals: []
+  S5:
+    instructions: "若 S4 产生了业务代码修复，对增量改动执行一次干净复审确保无新引入缺陷；无代码变更则直接复用 S3 审查结论。标准/完整需求必须执行 product-report（含 screenshot-spec.md 红框编号标注与 check_report.py 校验）生成 `product-update.md` 并登记 product_report_check；hotfix 无需播报时在 product_report_check summary 标明 applicability=not_applicable。创建/修改 MR 前必须先读取 create-pr/SKILL.md 并通过 scripts/pr-content.mjs 生成标题与正文，严禁跳过技能手拼 sg pr create；新建 MR 默认必传 --wip（除非用户明确要求 ready），完成后必须执行 sg pr view 读回核对状态为 UNDER_DEV 且标题严格匹配 `#YYYYMMDD#任务ID#业务标题【涉及仓库】`，将读回结果登记为 mr_wip_format_check，再登记 master_mr 与 delivery。"
+    skills:
+      - iterative-code-review
+      - product-report
+      - create-pr
+    outputs:
+      artifacts:
+        - master_mr
+      checks:
+        - product_report_check
+        - mr_wip_format_check
+        - delivery
+    approvals: []

@@ -73,7 +73,13 @@
           "required": ["name", "description"],
           "properties": {
             "name": { "type": "string", "minLength": 1 },
-            "description": { "type": "string", "minLength": 1 }
+            "description": { "type": "string", "minLength": 1 },
+            "content_artifacts": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" }
+            }
           }
         }
       ]
@@ -88,7 +94,30 @@
           "properties": {
             "name": { "type": "string", "minLength": 1 },
             "description": { "type": "string", "minLength": 1 },
-            "actor": { "const": "user" }
+            "actor": { "const": "user" },
+            "content_artifacts": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" }
+            },
+            "auto_gate": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled", "actor"],
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "actor": { "const": "policy:auto_gate" },
+                "max_repos": { "type": "integer", "minimum": 1 },
+                "require_zero_schema_changes": { "type": "boolean" },
+                "require_zero_open_questions": { "type": "boolean" },
+                "forbid_high_risk_domains": { "type": "boolean" },
+                "require_passed_checks": {
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
           }
         }
       ]

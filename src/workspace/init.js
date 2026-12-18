@@ -149,7 +149,7 @@ export async function workspaceInitCommand(context, _positional, options) {
   const adapter = optionalOption(options, 'adapter', 'codex')
   identifier(adapter, 'Adapter ID')
   invariant(!options.hooks || adapter === 'codex', '--hooks 当前仅支持 codex。', 'HOOK_ADAPTER_UNSUPPORTED')
-  const presetRequest = optionalOption(options, 'preset', 'senguo-3.4.0')
+  const presetRequest = optionalOption(options, 'preset', 'senguo-3.6.0')
   const preset = await resolvePreset(context.toolRoot, context.cwd, presetRequest, context.validators)
 
   const repositorySpecs = optionValues(options, 'repository')

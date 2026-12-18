@@ -1,0 +1,63 @@
+schema_version: 2
+source:
+  name: senguo-development-flow
+  version: 3.4.2
+stages:
+  - id: P0
+    name: sg-cli 前置检查
+    required_checks: [sg_cli]
+    allow_user_skip: true
+  - id: S1
+    name: 拉分支
+    required_artifacts: [branch]
+    allow_user_skip: true
+  - id: S2
+    name: 需求说明与实现方案
+    required_artifacts: [requirement_document, implementation_plan, acceptance_criteria]
+    approvals_after: [plan]
+    allow_user_skip: true
+  - id: S3
+    name: 原型设计与评审
+    required_artifacts: [prototype_source, ui_reference_contract]
+    required_checks: [prototype_review]
+    approvals_after: [prototype]
+    allow_user_skip: true
+  - id: S4
+    name: 前后端代码开发
+    required_checks: [implementation]
+    allow_user_skip: true
+  - id: S5
+    name: 代码审查与修复
+    required_artifacts: [code_review_report]
+    required_checks: [code_review, review_clean]
+    allow_user_skip: true
+  - id: S6
+    name: 测试用例
+    required_artifacts: [test_cases, test_case_review_report]
+    required_checks: [test_case_review, main_flow_selection]
+    allow_user_skip: true
+  - id: S6M
+    name: 主流程测试
+    required_artifacts: [main_flow_test_report]
+    required_checks: [main_flow_test]
+    approvals_after: [main_flow_test]
+    allow_user_skip: true
+  - id: S7
+    name: 全量测试
+    required_artifacts: [test_report]
+    required_checks: [test_environment, visual_acceptance, product_consistency]
+    allow_user_skip: true
+  - id: S7A
+    name: 测试后代码审查与修复
+    required_artifacts: [final_code_review_report]
+    required_checks: [final_code_review, post_review_verification, review_clean]
+    allow_user_skip: true
+  - id: S8
+    name: 方案文档
+    required_artifacts: [solution_document]
+    allow_user_skip: true
+  - id: S9
+    name: master MR
+    required_artifacts: [master_mr]
+    required_checks: [delivery]
+    allow_user_skip: true

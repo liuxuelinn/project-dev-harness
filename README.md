@@ -57,7 +57,7 @@ cd /path/to/project
 pdh setup
 ```
 
-`setup` 默认使用当前目录、内置 `senguo-3.4.0` Preset 和 Codex Adapter，并自动推导工作空间名称、产品名称和仓库映射，无需手工创建 `.harness`。旧 Workspace 不会自动迁移。
+`setup` 默认使用当前目录、内置 `senguo-3.5.0` Preset 和 Codex Adapter，并自动推导工作空间名称、产品名称和仓库映射，无需手工创建 `.harness`。旧 Workspace 不会自动迁移。
 
 命令会自动完成：
 
@@ -76,7 +76,7 @@ pdh setup
 pdh workspace-init \
   --workspace /path/to/project \
   --name producer-suite \
-  --preset senguo-3.4.0 \
+  --preset senguo-3.5.0 \
   --repository mobile=./mobile \
   --repository admin=./admin \
   --repository backend=./backend \
@@ -98,7 +98,13 @@ skill-map.yaml
 evidence-catalog.yaml
 ```
 
-仓库内置 `presets/senguo-3.4.0` 作为新 Workspace 默认发行配置；保留 `presets/senguo`（3.1.0）、`presets/senguo-3.2.0` 和 `presets/senguo-3.3.0` 供既有任务恢复，显式 `--preset senguo` 仍可选择旧版。核心测试使用独立的中性 Preset。
+仓库内置 `presets/senguo-3.5.0` 作为新 Workspace 默认发行配置；`presets/senguo-3.3.2` 为保持3.3阶段模型的审查自动推进补丁。保留 `presets/senguo-3.4.2`、`presets/senguo-3.4.0`、 `presets/senguo`（3.1.0）、`presets/senguo-3.2.0` 和 `presets/senguo-3.3.0` 供既有任务恢复，显式 `--preset senguo` 仍可选择旧版。核心测试使用独立的中性 Preset。
+
+3.5.0 在正式用例设计前增加 `S6P 测试场景与范围确认 → 用户确认 → S6 测试类型选择、用例设计与精简评审`。`test-case-design` 先按需求、实际改动及必要回归列举场景，独立保存 `测试场景.md`，列场景ID、来源、具体预期、覆盖边界及明确不测项。完成S6P后等待真实用户明确确认当前清单，负责人才能执行 `approve <task> test_scenarios --actor user --confirm-content --note <真实确认来源与范围版本>`；未确认时CLI拒绝开始S6或提前登记用例证据。CLI检查审批记录和文件版本，确认来源的真实性由负责人核验，不能把命令flag当作用户已经确认的证据。
+
+场景确认绑定独立场景文件内容，不绑定后续测试用例文档；仅改用例参数、精简或执行方式不会令范围审批失效。场景文件变化会在进入/完成后续阶段时拒绝旧确认，需要展示增量并取得真实用户决定，再依法重新登记。场景范围外的新增或预期变化不得在设计/执行时悄悄扩入。S2/S3只整理高层验收目标与候选场景，不提前展开正式用例；docs-only不选择S6P。旧任务按固定Preset恢复，不自动插入新门禁、补造确认或重测历史。
+
+同版将测试按业务依赖组织成批次：执行前统一压缩，稳定版本集中测试，问题归并后集中修复/本地回归、集中复核与必要构建、定向复验。账务错误、数据破坏、主链阻断或共享环境必须变化时优先处理相关路径，其他独立项继续；不为每条断言/证据包重复造数、部署和独审。实际阶段审批及强制质量检查保留，端到端耗时包含准备、执行、修复构建、复核和等待。
 
 3.4.0 将测试拆成 `S6 用例定稿与评审 → S6M 主流程测试 → 用户确认 → S7 全量测试 → S7A 测试后审查`。S6 在同一份全量用例中逐项标记 `main_flow=true/false`（可细化到参数/断言），主流程以快速跑通主要业务链路和本次开发主要逻辑为目标；通常不展开细节、边界、并发、权限，任务本身针对这些问题时必须入选。S6 新增 `main_flow_selection` 选择评审检查；S6M 仅执行入选项，登记 `main_flow_test_report`、`main_flow_test`。完成后必须展示结果和全量剩余范围，取得真实用户明确确认，再执行 `approve <task> main_flow_test --actor user --note <确认来源与范围>`；CLI 会阻止未确认时开始 S7，既有持续推进授权不能代替这次结果确认。
 
@@ -106,9 +112,9 @@ S7 的全量范围仍是 S6 完整用例集，已通过且版本/需求/环境/�
 
 3.3.0 的 S2 按 `demand-analysis-investigator` → `requirement-implementation-plan` → `test-case-design` 执行。先生成并登记 `需求说明.md`（`requirement_document`），再以它为输入生成并登记 `需求实现方案.md`（`implementation_plan`）；需求说明重新登记后，较早的方案登记失效。CLI拒绝倒序登记，并在S2结束时重新检查两份独立Markdown文件实际存在、非空且位于任务文档目录，拒绝URL替代、空文件、重复inode和越界链接。`plan` 审批必须在完整展示两份文档正文并获得用户明确确认后执行 `approve <task> plan --actor user --confirm-content`；CLI记录两份文件的 SHA-256，后续阶段发现内容变化会要求重新确认。文件检查不证明内容正确，审批也不能用局部范围或数据库确认替代完整文档确认。
 
-需要让旧Workspace中的新任务使用新版时，增加可选的 `new_task_preset: {path: /absolute/path/to/presets/senguo-3.4.0}`，保留原 `preset.path`。新任务在创建事件中固定Preset路径；已有记录路径的任务按其路径读取，旧事件未记录路径则沿用Workspace原preset。`stage-contract <stage> --task <task-id>`读取对应任务契约，无task时展示新任务默认契约。不能把新默认值当成旧任务迁移或历史证据通过。
+需要让旧Workspace中的新任务使用新版时，增加可选的 `new_task_preset: {path: /absolute/path/to/presets/senguo-3.5.0}`，保留原 `preset.path`。新任务在创建事件中固定Preset路径；已有记录路径的任务按其路径读取，旧事件未记录路径则沿用Workspace原preset。`stage-contract <stage> --task <task-id>`读取对应任务契约，无task时展示新任务默认契约。不能把新默认值当成旧任务迁移或历史证据通过。
 
-`file_validation: {filename: 需求说明.md}` 和 `requires_artifacts: [requirement_document]` 是Evidence Catalog的可选通用产物约束；没有这些字段的旧Preset与自定义Preset保持原行为。显式迁移仍需真实用户授权，可用 `migrate-preset <task> --preset <target-path> --actor user --note <reason>`，并核对已完成阶段的新文件门禁；不可合法补齐时保留原绑定。
+`file_validation: {filename: 需求说明.md}` 和 `requires_artifacts: [requirement_document]` 是Evidence Catalog的可选通用产物约束；审批的可选 `content_artifacts: [test_scenarios]` 将确认绑定到其唯一所属阶段内的文件校验产物，未声明时保持原审批逻辑；没有这些字段的旧Preset与自定义Preset保持原行为。显式迁移仍需真实用户授权，可用 `migrate-preset <task> --preset <target-path> --actor user --note <reason>`，并核对已完成阶段的新文件门禁；不可合法补齐时保留原绑定。
 
 `migrate-preset`同时同步该画像的阶段列表：追加可重放的`profile.migrated`事件，新选中阶段以pending插入目标顺序，画像未选中的新增阶段按原规则跳过；旧阶段状态、证据、审批和用户跳过决定保留。已被旧工具仅更新版本、遗漏新增阶段的任务，可使用同一条命令和相同Preset补齐阶段，不伪造版本升级；完全一致时拒绝重复写入。迁移不会删除/重排旧阶段、改变原选择、在已开始/已完成阶段之前插入新前置，或把历史缺少的新证据记为通过；此类不安全变更会在追加事件前拒绝。仅更新Runtime或读取旧任务不会自动迁移。
 
@@ -293,7 +299,7 @@ pdh hooks unbind --session SESSION-ID --workspace /path/to/workspace
 
 - `SessionStart`、`UserPromptSubmit`：读取真实事件重建的状态及该任务绑定的阶段契约；状态变化时更新上下文。失配时提示恢复，不自动迁移或重建。
 - `PreToolUse`：保护任务目录中的 `task.yaml` 和 `events.jsonl`，识别结构化编辑、patch 以及显式 shell 写入。合法 CLI 不受影响。shell 动态路径、脚本间接写入、交互 stdin 和不经 Hook 的工具不能完整覆盖，Hook 不是安全隔离边界。
-- `PostToolUse`：仅在任务进入待用户确认或完成时提供界面提示，不发送外部消息、不运行系统通知命令。
+- `PostToolUse` 在任务进入待确认或完成时提示状态。任务退出验收时，若有待核对的改动，会在当前会话提供汇总，不发送外部消息。
 - `Stop`：检查一致性、证据缺口和代码摘要；未登记续跑授权时仅提示，登记后按下述规则判断是否继续。
 - `Interrupt`：记录用户主动中断，独立于 Stop 锁；不阻止中断、不自动重启。
 
@@ -309,6 +315,12 @@ pdh hooks snapshot TASK-1 --session SESSION-ID --label test --workspace /path/to
 Workspace 外的 Codex 受管目录可显式传入真实绝对路径，但仅接受配置仓库的同源已登记 linked worktree：Git common-dir 必须相同，worktree 管理目录及 gitdir 反向指针必须匹配实际 Git 根目录。不以相同 origin URL 判定同源；独立 clone、其他仓库、子目录、失效/伪造登记或符号链接逃逸均被拒绝。未指定覆盖时不会自动搜索外部工作树，也不改变会话所属 Workspace、owner、Preset 或审批。校验兼容 Git 2.33，不依赖 `git worktree list --porcelain -z`。
 
 review/test 摘要分别保存 HEAD、分支、暂存/未暂存 diff 和未跟踪文件内容的综合哈希，仅保存哈希，不保存 diff 或文件正文。摘要本身不证明测试或审查发生；若登记后才改代码再建立摘要，也不能证明旧证据适用于新代码。出现版本变化或无法完整读取时提示人工评估，不改写历史通过记录。Git 命令超时、超过 200 个未跟踪文件或摘要大小限制等情况不建立伪完整摘要；子模块内部变更需另行核验。
+
+### 验收期间的代码变更
+
+Codex 和 Antigravity 根据已绑定阶段的检查项和产物识别主流程测试、环境验收和方案文档阶段。连续验收期间，首次检测到代码变化只提醒一次。后续增改仓库会更新待核对范围。仓库无法读取或工作树登记失效时会单独提醒，相同异常去重。
+
+退出验收、进入终审或交付时，Hook 重新对比当前代码，汇总仍需处理的仓库。运行 `pdh hooks context --session SESSION-ID` 可随时查看最新范围，不会消耗提醒。验收结束后，负责人按实际差异集中补审、复验受影响场景，登记证据后分别更新 review 和 test 摘要。仅更新测试摘要时，审查范围继续保留。Hook 不自动登记审查、测试通过或修改任务审批。
 
 ### Stop Hook 自动续跑
 
@@ -336,7 +348,9 @@ pdh hooks continuation pause --session SESSION-ID --workspace /path/to/workspace
 
 ### 失败与并发
 
-Hook 失败输出简短诊断，不自动批准或伪造成功。状态文件保护只在明确识别到直接写入时返回 deny，其他异常按提示排查；关键门禁仍由 Runtime 和发布入口执行。安装和同会话辅助状态使用独占锁，Hook 不并发写任务事件。多仓库摘要为顺序读取，不是文件系统事务快照，必须在代码稳定后建立，后续有并发写入应重新核验。
+Hook 失败输出简短诊断。状态文件保护仅对明确识别到的直接写入返回 deny。关键门禁仍由 Runtime 和发布入口执行。
+
+同一会话的写入使用独占锁。遇到占用时，Hook 逐步延长重试间隔，最多等待 3 秒。超时保留持有者的锁，已执行的操作不会被重放。不同会话互不等待，安装锁仍在冲突时立即返回。每次核验最多并行读取 3 个仓库，审查和测试使用相同仓库路径时共用本次读取结果。摘要应在代码稳定后建立，若遇并发写入应重新核验。
 
 协议依据：[Codex Hooks](https://learn.chatgpt.com/docs/hooks)。源码中 `src/hooks/` 是公共处理层，`adapters/codex/hooks/` 封装 Codex 配置和返回格式。
 
@@ -345,3 +359,15 @@ Hook 失败输出简短诊断，不自动批准或伪造成功。状态文件保
 多任务总控可显式使用 `hooks batch bind --batch <批次配置> --checker <coordination.rb> --session <真实总控ID> --authorization <真实来源>`；绑定在原workspace内，须匹配批次总控。不会自动绑定普通聊天、fork会话或现存批次。`hooks batch context|status|observe|pause|resume`管理该绑定；不写owner Harness。总控新输入触发回复引用登记，Stop调用协调脚本检查闭环；每次真实用户输入最多纠正2次，Interrupt优先，超限明确告警。推荐和审批语义仍由模型及真实用户核验。完整契约见 parallel-development-coordinator 的 `references/coordinator-stop-hook.md`。
 
 联动回归：`COORDINATION_CHECKER=<skill>/scripts/coordination.rb node --test test/coordinator-hook.test.js`（未提供checker时显式skip，不冒充已联测）。
+
+### 项目组件原型补丁（3.3.1 / 3.4.1）
+
+S3 默认绑定 `web-prototype-design`：按目标项目原技术栈直接复用现有组件、样式及准确资产，用隔离模拟数据生成可运行原型，交付源码/引用版本清单、启动命令和路由，经真实浏览器评审后等待原有 prototype 确认。S3允许原型代码，S4才实施正式产品功能、真实接口及后端逻辑；原型入口不得进入生产构建，原型通过不替代S7真实页面验收。
+
+3.3.1保持3.3.0阶段/检查/审批模型；3.4.1保持3.4.0主流程测试模型。沿用现有原型证据ID，不新增阶段或门禁，不改变Runtime版本。旧Preset目录保留且不原地修改；既有任务不自动迁移，Workspace只改变新任务默认值时保留preset.path。
+
+### 审查无遗留自动推进（3.3.2 / 3.4.2）
+
+S5取消固定的code_review人工审批，S5与S7A新增review_clean检查。最终独立复审收敛、所有级别的有效发现均已解决且没有未裁定发现，报告及其他检查齐全后直接进入下一阶段。仅P0/P1清零或达到轮数上限不足以通过；有遗留问题继续修复，确需用户取舍时请求决定。执行者核验报告语义和证据，CLI校验声明的检查及产物，不能自动识别报告中隐藏的遗留。方案、原型及适用的主流程测试审批保持原规则。
+
+旧Preset指纹与任务事件保持不变，已有任务必须明确授权后通过migrate-preset迁移；已完成S5/S7A的任务须先核验真实历史报告并合法补齐review_clean证据，不能凭旧passed检查或迁移成功冒充无遗留。保留code_review审批目录以兼容历史记录，显式登记的待审批不会自动消失。
