@@ -184,10 +184,14 @@ async function dispatchAntigravityHook(engine, workspace, rawInput) {
     const interrupted = decision.decision === 'block'
       && await interruptVersion(workspace, session, 'antigravity') !== saved.continuation.interrupt_version
     if (decision.decision === 'block' && !interrupted) {
+      const out = antigravityStopResult(decision, messages.join('\n'))
+      if (out.reason && saved.continuation && typeof saved.continuation === 'object') {
+        saved.continuation.generated_prompt_hash = digest(out.reason)
+      }
       saved.continuation_in_progress = true
       saved.saw_terminal_stop = false
       await atomicJson(file, saved)
-      return antigravityStopResult(decision, messages.join('\n'))
+      return out
     }
     saved.continuation_in_progress = false
     saved.saw_terminal_stop = true

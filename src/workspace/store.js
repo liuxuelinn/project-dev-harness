@@ -5,6 +5,7 @@ import YAML from 'yaml'
 import { HarnessError, invariant } from '../errors.js'
 import { assertSafePayload } from '../events/security.js'
 import { projectEvents } from '../projector/reducer.js'
+import { withLock } from '../hooks/storage.js'
 import { taskPaths } from './paths.js'
 
 export async function readEvents(workspace, taskId, validators) {
@@ -85,11 +86,13 @@ export async function loadTask(workspace, taskId, validators) {
 }
 
 export async function mutateTask(workspace, taskId, validators, buildEvents) {
-  const loaded = await loadTask(workspace, taskId, validators)
-  const additions = await buildEvents(loaded.state, loaded.events)
-  invariant(Array.isArray(additions) && additions.length > 0, '命令没有产生任何事件。', 'NO_EVENT_CREATED')
-  await appendEvents(loaded.paths, additions, validators)
-  return rebuildTask(workspace, taskId, validators)
+  return withLock(workspace.root, `task:${taskId}`, async () => {
+    const loaded = await loadTask(workspace, taskId, validators)
+    const additions = await buildEvents(loaded.state, loaded.events)
+    invariant(Array.isArray(additions) && additions.length > 0, '命令没有产生任何事件。', 'NO_EVENT_CREATED')
+    await appendEvents(loaded.paths, additions, validators)
+    return rebuildTask(workspace, taskId, validators)
+  }, { waitMs: 15_000, staleMs: 60_000 })
 }
 
 export async function ensureArtifactValue(workspace, kind, value) {

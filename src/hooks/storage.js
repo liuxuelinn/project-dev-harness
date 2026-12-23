@@ -51,14 +51,42 @@ export function withSessionLock(root, key, work) {
   return withLock(root, key, work, { waitMs: 3000 })
 }
 
-async function acquire(lock, waitMs) {
+async function isStaleLock(lock, staleMs) {
+  try {
+    const [raw, stat] = await Promise.all([
+      fs.readFile(lock, 'utf8').catch(() => ''),
+      fs.stat(lock),
+    ])
+    const pid = Number.parseInt(String(raw || '').trim(), 10)
+    if (Number.isInteger(pid) && pid > 0) {
+      try {
+        process.kill(pid, 0)
+      } catch (err) {
+        if (err && err.code === 'ESRCH') return true
+      }
+    }
+    if (staleMs > 0 && Date.now() - stat.mtimeMs > staleMs) return true
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return false
+  }
+  return false
+}
+
+async function acquire(lock, waitMs, staleMs = 60_000) {
   const deadline = performance.now() + waitMs
   let delay = 15
   for (;;) {
     try {
-      return await fs.open(lock, 'wx', 0o600)
+      const handle = await fs.open(lock, 'wx', 0o600)
+      await handle.writeFile(`${process.pid}\n`).catch(() => {})
+      return handle
     } catch (error) {
-      if (error.code !== 'EEXIST' || !waitMs) throw error
+      if (error.code !== 'EEXIST') throw error
+      if (await isStaleLock(lock, staleMs)) {
+        await fs.rm(lock, { force: true }).catch(() => {})
+        continue
+      }
+      if (!waitMs) throw error
       const remaining = deadline - performance.now()
       if (remaining <= 0) throw new HarnessError('同一会话仍在处理其他操作，等待会话锁超时。', 'HOOK_SESSION_BUSY')
       // Spread simultaneous tool completions across retries.
@@ -72,7 +100,7 @@ export async function withLock(root, key, work, options = {}) {
   const directory = options.directory ?? path.join(root, '.harness', 'hooks', 'locks')
   await safeDirectory(root, directory)
   const lock = path.join(directory, `${digest(key)}.lock`)
-  const handle = await acquire(lock, options.waitMs ?? 0)
+  const handle = await acquire(lock, options.waitMs ?? 0, options.staleMs ?? 60_000)
   try {
     return await work()
   } finally {

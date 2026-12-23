@@ -42,14 +42,20 @@ function findOpenQuestionInSection7(content) {
 
 function countTaskWorktrees(workspace, state) {
   if (!workspace?.root || !state?.task_id) return 0
-  const wtBase = path.join(workspace.root, '.worktrees', state.task_id)
-  if (!fsSync.existsSync(wtBase)) return 0
+  const wtRoot = path.join(workspace.root, '.worktrees')
+  if (!fsSync.existsSync(wtRoot)) return 0
   try {
-    let count = 0
-    for (const entry of fsSync.readdirSync(wtBase)) {
-      if (fsSync.existsSync(path.join(wtBase, entry, '.git'))) count += 1
+    const repos = new Set()
+    for (const group of fsSync.readdirSync(wtRoot)) {
+      if (group !== state.task_id && !group.startsWith(`${state.task_id}-`)) continue
+      if (group.toLowerCase().endsWith('-develop')) continue
+      const groupDir = path.join(wtRoot, group)
+      if (!fsSync.statSync(groupDir).isDirectory()) continue
+      for (const entry of fsSync.readdirSync(groupDir)) {
+        if (fsSync.existsSync(path.join(groupDir, entry, '.git'))) repos.add(entry)
+      }
     }
-    return count
+    return repos.size
   } catch {
     return 0
   }

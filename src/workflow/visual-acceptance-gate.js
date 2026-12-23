@@ -65,23 +65,42 @@ async function hasGitChanges(directory) {
   return false
 }
 
+function resolveTaskRepoDirectories(workspace, state, repoId) {
+  const dirs = []
+  const taskId = state?.task_id
+  if (workspace?.root && taskId) {
+    const wtRoot = path.join(workspace.root, '.worktrees')
+    if (fsSync.existsSync(wtRoot)) {
+      try {
+        for (const name of fsSync.readdirSync(wtRoot)) {
+          if (name !== taskId && !name.startsWith(`${taskId}-`)) continue
+          if (name.toLowerCase().endsWith('-develop')) continue
+          const cand = path.join(wtRoot, name, repoId)
+          if (fsSync.existsSync(path.join(cand, '.git'))) dirs.push(cand)
+        }
+      } catch {}
+    }
+  }
+  if (dirs.length === 0 && workspace.repositories?.[repoId]) {
+    dirs.push(workspace.repositories[repoId])
+  }
+  return dirs
+}
+
 async function detectModifiedFrontendRepos(workspace, state) {
   const repoIds = Array.isArray(state?.repositories) && state.repositories.length > 0
     ? state.repositories
     : Object.keys(workspace.repositories ?? {})
-  const taskId = state?.task_id
   const modified = []
   for (const id of repoIds) {
-    let directory = workspace.repositories?.[id]
-    if (workspace?.root && taskId) {
-      const wtDir = path.join(workspace.root, '.worktrees', taskId, id)
-      if (fsSync.existsSync(path.join(wtDir, '.git'))) {
-        directory = wtDir
+    const dirs = resolveTaskRepoDirectories(workspace, state, id)
+    for (const directory of dirs) {
+      if (!(await isFrontendRepository(id, directory))) continue
+      if (await hasGitChanges(directory)) {
+        modified.push(id)
+        break
       }
     }
-    if (!directory) continue
-    if (!(await isFrontendRepository(id, directory))) continue
-    if (await hasGitChanges(directory)) modified.push(id)
   }
   return modified
 }
@@ -188,21 +207,19 @@ export async function verifyUiDesignStandardGate({
   const repoIds = Array.isArray(state?.repositories) && state.repositories.length > 0
     ? state.repositories
     : Object.keys(workspace.repositories ?? {})
-  const taskId = state?.task_id
   const uiHits = []
 
   for (const id of repoIds) {
-    let directory = workspace.repositories?.[id]
-    if (taskId) {
-      const wtDir = path.join(workspace.root, '.worktrees', taskId, id)
-      if (fsSync.existsSync(path.join(wtDir, '.git'))) {
-        directory = wtDir
+    const dirs = resolveTaskRepoDirectories(workspace, state, id)
+    const repoUiFiles = new Set()
+    for (const directory of dirs) {
+      if (!(await isFrontendRepository(id, directory))) continue
+      for (const f of await listChangedFiles(directory)) {
+        if (UI_SOURCE_FILE_RE.test(f)) repoUiFiles.add(f)
       }
     }
-    if (!directory || !(await isFrontendRepository(id, directory))) continue
-    const changed = (await listChangedFiles(directory)).filter((f) => UI_SOURCE_FILE_RE.test(f))
-    if (changed.length > 0) {
-      uiHits.push({ repo: id, files: changed.slice(0, 5) })
+    if (repoUiFiles.size > 0) {
+      uiHits.push({ repo: id, files: [...repoUiFiles].slice(0, 5) })
     }
   }
 
