@@ -14,12 +14,31 @@ async function git(directory, args) {
 
 export function repositoryPaths(workspace, state, overrides = []) {
   const taskId = state?.task_id
+  let derivedDirs = []
+  if (workspace?.root && taskId) {
+    const wtRoot = path.join(workspace.root, '.worktrees')
+    if (fsSync.existsSync(wtRoot)) {
+      try {
+        derivedDirs = fsSync.readdirSync(wtRoot)
+          .filter((name) => name.startsWith(`${taskId}-`) && !name.endsWith('-develop'))
+          .sort()
+      } catch {
+        derivedDirs = []
+      }
+    }
+  }
   const result = Object.fromEntries(
     state.repositories.map((id) => {
       if (workspace?.root && taskId) {
         const wtPath = path.join(workspace.root, '.worktrees', taskId, id)
         if (fsSync.existsSync(path.join(wtPath, '.git'))) {
           return [id, wtPath]
+        }
+        for (const dName of derivedDirs) {
+          const dPath = path.join(workspace.root, '.worktrees', dName, id)
+          if (fsSync.existsSync(path.join(dPath, '.git'))) {
+            return [id, dPath]
+          }
         }
       }
       return [id, workspace.repositories[id]]

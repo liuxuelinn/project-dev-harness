@@ -51,22 +51,25 @@ export function withSessionLock(root, key, work) {
   return withLock(root, key, work, { waitMs: 3000 })
 }
 
+const MAX_LIVE_LOCK_AGE_MS = 15 * 60 * 1000
+
 async function isStaleLock(lock, staleMs) {
   try {
     const [raw, stat] = await Promise.all([
       fs.readFile(lock, 'utf8').catch(() => ''),
       fs.stat(lock),
     ])
+    const ageMs = Date.now() - stat.mtimeMs
     const pid = Number.parseInt(String(raw || '').trim(), 10)
     if (Number.isInteger(pid) && pid > 0) {
       try {
         process.kill(pid, 0)
-        return false
+        return ageMs > Math.max(staleMs * 10, MAX_LIVE_LOCK_AGE_MS)
       } catch (err) {
         if (err && err.code === 'ESRCH') return true
       }
     }
-    if (staleMs > 0 && Date.now() - stat.mtimeMs > staleMs) return true
+    if (staleMs > 0 && ageMs > staleMs) return true
   } catch (err) {
     if (err && err.code === 'ENOENT') return false
   }

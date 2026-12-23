@@ -138,3 +138,53 @@ test('joint_review gate validates verify-round task_type=joint_review and reject
     await fs.rm(tmpRoot, { recursive: true, force: true })
   }
 })
+
+test('joint_review gate counts derived .worktrees/<taskId>-* repos and blocks stale 40-char branch_sha', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'harness-joint-derived-'))
+  try {
+    const wtPrimary = path.join(tmpRoot, '.worktrees', 'BBS-3', 'repo-a')
+    const wtDerived = path.join(tmpRoot, '.worktrees', 'BBS-3-ui', 'repo-b')
+    await fs.mkdir(wtPrimary, { recursive: true })
+    await fs.mkdir(wtDerived, { recursive: true })
+    initTempGitRepo(wtPrimary, true)
+    initTempGitRepo(wtDerived, true)
+
+    await assert.rejects(
+      () => verifyJointReviewGate({
+        workspace: { root: tmpRoot, repositories: {} },
+        state: { task_id: 'BBS-3' },
+        taskId: 'BBS-3',
+        stage: 'S4',
+        result: 'passed',
+        options: { summary: 'applicability=not_applicable' },
+      }),
+      (err) => err.code === 'JOINT_REVIEW_REQUIRED',
+    )
+
+    // Stale 40-char branch_sha must be rejected with REVIEW_STALE_BRANCH_SHA
+    const fakeCli = path.join(tmpRoot, 'fake_stale_cli.py')
+    const staleSha = '0123456789abcdef0123456789abcdef01234567'
+    await fs.writeFile(
+      fakeCli,
+      [
+        'import json',
+        `print(json.dumps({"ok": True, "run_id": "jrv_stale", "task_type": "joint_review", "repo": "repo-a", "branch_sha": "${staleSha}", "external_ok_models": ["m1"], "primary_review_recorded": True, "degraded": False}))`,
+      ].join('\n'),
+      'utf8',
+    )
+    await assert.rejects(
+      () => verifyJointReviewGate({
+        workspace: { root: tmpRoot, repositories: {} },
+        state: { task_id: 'BBS-3' },
+        taskId: 'BBS-3',
+        stage: 'S4',
+        result: 'passed',
+        options: { 'review-run-id': 'jrv_stale' },
+        env: { ...process.env, HARNESS_REVIEW_ENGINE_CLI: fakeCli },
+      }),
+      (err) => err.code === 'REVIEW_STALE_BRANCH_SHA',
+    )
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true })
+  }
+})

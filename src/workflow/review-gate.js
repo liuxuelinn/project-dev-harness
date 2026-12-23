@@ -90,6 +90,8 @@ function parseJsonSafe(text) {
 }
 
 export async function verifyReviewCleanGate({
+  workspace = null,
+  state = null,
   taskId,
   stage,
   result,
@@ -128,6 +130,8 @@ export async function verifyReviewCleanGate({
         'REVIEW_DUAL_TRACK_REQUIRED',
       )
     }
+
+    verifyReviewedRepoHeadFresh({ workspace, state, taskId, stage, checkName: 'review_clean', gate })
 
     return {
       mode: gate.degraded ? 'degraded' : 'dual_track',
@@ -200,19 +204,23 @@ function resolveGitBaseRef(root) {
   return null
 }
 
-function countModifiedTaskRepos(workspace, state) {
-  const repoRoots = new Set()
-  const taskId = state?.task_id
-  let foundWorktrees = false
+function collectCandidateTaskRepoMap(workspace, state, fallbackTaskId = '') {
+  const byName = new Map()
+  const taskId = state?.task_id || fallbackTaskId
   if (workspace?.root && taskId) {
-    const wtBase = path.join(workspace.root, '.worktrees', taskId)
-    if (fsSync.existsSync(wtBase)) {
+    const wtContainer = path.join(workspace.root, '.worktrees')
+    if (fsSync.existsSync(wtContainer)) {
       try {
-        for (const entry of fsSync.readdirSync(wtBase)) {
-          const full = path.join(wtBase, entry)
-          if (fsSync.existsSync(path.join(full, '.git'))) {
-            repoRoots.add(full)
-            foundWorktrees = true
+        for (const wtName of fsSync.readdirSync(wtContainer).sort()) {
+          const isMatch = wtName === taskId || (wtName.startsWith(`${taskId}-`) && !wtName.endsWith('-develop'))
+          if (!isMatch) continue
+          const wtBase = path.join(wtContainer, wtName)
+          if (!fsSync.statSync(wtBase).isDirectory()) continue
+          for (const entry of fsSync.readdirSync(wtBase).sort()) {
+            const full = path.join(wtBase, entry)
+            if (fsSync.existsSync(path.join(full, '.git')) && !byName.has(entry)) {
+              byName.set(entry, full)
+            }
           }
         }
       } catch {
@@ -220,18 +228,71 @@ function countModifiedTaskRepos(workspace, state) {
       }
     }
   }
-  if (!foundWorktrees) {
-    const reposObj = workspace?.repositories && typeof workspace.repositories === 'object'
-      ? workspace.repositories
-      : {}
-    const taskRepoKeys = Array.isArray(state?.repositories) && state.repositories.length > 0
-      ? state.repositories
-      : Object.keys(reposObj)
-    for (const key of taskRepoKeys) {
-      const rpath = reposObj[key]
-      if (typeof rpath === 'string' && rpath.trim()) repoRoots.add(path.resolve(rpath))
+  const reposObj = workspace?.repositories && typeof workspace.repositories === 'object'
+    ? workspace.repositories
+    : {}
+  const taskRepoKeys = Array.isArray(state?.repositories) && state.repositories.length > 0
+    ? state.repositories
+    : Object.keys(reposObj)
+  for (const key of taskRepoKeys) {
+    if (byName.has(key)) continue
+    const rpath = reposObj[key]
+    if (typeof rpath === 'string' && rpath.trim()) {
+      byName.set(key, path.resolve(rpath))
     }
   }
+  return byName
+}
+
+function verifyReviewedRepoHeadFresh({ workspace, state, taskId, stage, checkName, gate }) {
+  const branchSha = typeof gate?.branch_sha === 'string' ? gate.branch_sha.trim() : ''
+  if (!/^[0-9a-f]{40}$/i.test(branchSha)) return
+  const rawRepos = String(gate?.repo || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (rawRepos.length === 0) return
+
+  const byName = collectCandidateTaskRepoMap(workspace, state, taskId)
+  const firstSpec = rawRepos[0]
+  let targetDir = null
+  if (path.isAbsolute(firstSpec) && fsSync.existsSync(path.join(firstSpec, '.git'))) {
+    targetDir = firstSpec
+  } else {
+    const base = path.basename(firstSpec)
+    const mapped = byName.get(base)
+    if (mapped && fsSync.existsSync(path.join(mapped, '.git'))) {
+      targetDir = mapped
+    }
+  }
+  if (!targetDir) return
+
+  const headRes = spawnSync('git', ['--no-optional-locks', '-C', targetDir, 'rev-parse', 'HEAD'], {
+    encoding: 'utf8',
+    timeout: 3000,
+  })
+  const curHead = headRes.status === 0 ? String(headRes.stdout || '').trim() : ''
+  if (curHead && curHead.toLowerCase() !== branchSha.toLowerCase()) {
+    throw new HarnessError(
+      `${stage}.${checkName} 绑定的审查记录（run_id=${gate.run_id}）针对旧提交 ${branchSha.slice(0, 10)}，但当前工作树 ${path.basename(targetDir)} HEAD 已变为 ${curHead.slice(0, 10)}。请对最新代码重新执行审查后再登记。`,
+      'REVIEW_STALE_BRANCH_SHA',
+    )
+  }
+  const statusRes = spawnSync('git', ['--no-optional-locks', '-C', targetDir, 'status', '--porcelain'], {
+    encoding: 'utf8',
+    timeout: 3000,
+  })
+  if (statusRes.status === 0 && String(statusRes.stdout || '').trim().length > 0) {
+    throw new HarnessError(
+      `${stage}.${checkName} 目标工作树 ${path.basename(targetDir)} 存在未提交改动，请先提交并完成最新快照审查后再登记。`,
+      'REVIEW_DIRTY_WORKTREE',
+    )
+  }
+}
+
+function countModifiedTaskRepos(workspace, state) {
+  const byName = collectCandidateTaskRepoMap(workspace, state, state?.task_id || '')
+  const repoRoots = new Set(byName.values())
   const modified = []
   for (const root of repoRoots) {
     if (!fsSync.existsSync(path.join(root, '.git'))) continue
@@ -320,6 +381,8 @@ export async function verifyJointReviewGate({
       )
     }
 
+    verifyReviewedRepoHeadFresh({ workspace, state, taskId, stage, checkName: 'joint_review', gate })
+
     return {
       mode: gate.degraded ? 'degraded' : 'dual_track',
       run_id: runId,
@@ -367,4 +430,55 @@ export async function verifyJointReviewGate({
     `${stage}.joint_review 门禁要求传入跨端联审 --review-run-id <jrv_...>（若确属 Tier 0 单仓纯文案/样式/局部小改且不涉公共接口/权限/口径，请在 --summary 中标注 applicability=not_applicable）。`,
     'JOINT_REVIEW_REQUIRED',
   )
+}
+
+const DEFAULT_CHECK_REPORT_REL = path.join('.agents', 'skills', 'product-report', 'scripts', 'check_report.py')
+
+export async function verifyProductReportGate({
+  workspace,
+  state,
+  stage,
+  result,
+  evidence = null,
+  env = process.env,
+}) {
+  if (result !== 'passed' || !workspace?.root) return null
+  const override = env.HARNESS_CHECK_REPORT_CLI
+  if (override && ['disabled', 'off', '0', 'false'].includes(String(override).trim().toLowerCase())) {
+    return null
+  }
+  const scriptPath = override ? String(override).trim() : path.join(os.homedir(), DEFAULT_CHECK_REPORT_REL)
+  if (!(await fileExists(scriptPath))) return null
+
+  let docDir = null
+  if (state?.document_dir) {
+    docDir = path.resolve(workspace.root, state.document_dir)
+  } else if (evidence) {
+    const absEv = path.resolve(workspace.root, evidence)
+    docDir = absEv.endsWith('.json') || absEv.endsWith('.md') ? path.dirname(absEv) : absEv
+  }
+  if (!docDir || !fsSync.existsSync(path.join(docDir, 'report-coverage.json'))) {
+    return null
+  }
+
+  const pyBin = env.HARNESS_REVIEW_PYTHON || 'python3'
+  const res = spawnSync(pyBin, [scriptPath, '--task-dir', docDir, '--phase', 'final'], {
+    encoding: 'utf8',
+    timeout: 15_000,
+  })
+  const parsed = parseJsonSafe(res.stdout)
+  if (res.status !== 0 || !parsed || parsed.ready !== true) {
+    const errs = Array.isArray(parsed?.errors) && parsed.errors.length > 0
+      ? parsed.errors.join('；')
+      : String(res.stderr || res.stdout || 'check_report.py 校验未通过').trim()
+    throw new HarnessError(
+      `${stage}.product_report_check 程序级校验未通过：${errs}`,
+      'PRODUCT_REPORT_CHECK_FAILED',
+    )
+  }
+  return {
+    ready: true,
+    changes: Number(parsed.changes ?? 0),
+    scenarios: Number(parsed.scenarios ?? 0),
+  }
 }

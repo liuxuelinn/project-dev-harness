@@ -36,7 +36,7 @@ import { assertTaskId, resolveInside, safeDocumentDirectoryName, taskPaths } fro
 import { verifyTestEnvironmentGate } from '../workflow/test-environment-gate.js'
 import { actorOption, requireOption, requirePositional } from './args.js'
 import { resolveReviewConfiguration } from '../workflow/review.js'
-import { verifyJointReviewGate, verifyReviewCleanGate } from '../workflow/review-gate.js'
+import { verifyJointReviewGate, verifyProductReportGate, verifyReviewCleanGate } from '../workflow/review-gate.js'
 import { verifyUiDesignStandardGate, verifyVisualAcceptanceGate } from '../workflow/visual-acceptance-gate.js'
 import { assertCanAutoApprove } from '../workflow/auto-gate.js'
 import {
@@ -470,7 +470,7 @@ export async function recordCheckCommand(context, positional, options) {
       ? await createCheckContentBinding(context.config, context.workspace, state, stage, name)
       : null
     const reviewGate = name === 'review_clean' && result === 'passed'
-      ? await verifyReviewCleanGate({ taskId, stage, result, options })
+      ? await verifyReviewCleanGate({ workspace: context.workspace, state, taskId, stage, result, options })
       : null
     const jointReviewGate = name === 'joint_review' && result === 'passed'
       ? await verifyJointReviewGate({ workspace: context.workspace, state, taskId, stage, result, options })
@@ -506,6 +506,15 @@ export async function recordCheckCommand(context, positional, options) {
         options,
       })
       : null
+    const productReportGate = name === 'product_report_check' && result === 'passed'
+      ? await verifyProductReportGate({
+        workspace: context.workspace,
+        state,
+        stage,
+        result,
+        evidence,
+      })
+      : null
     return [createEvent({
       taskId,
       actor: actorOption(options),
@@ -522,6 +531,7 @@ export async function recordCheckCommand(context, positional, options) {
         ...(visualAcceptanceGate ? { visual_acceptance_gate: visualAcceptanceGate } : {}),
         ...(uiDesignGate ? { ui_design_gate: uiDesignGate } : {}),
         ...(testEnvironmentGate ? { test_environment_gate: testEnvironmentGate } : {}),
+        ...(productReportGate ? { product_report_gate: productReportGate } : {}),
       },
     })]
   })).state
