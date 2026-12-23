@@ -117,3 +117,38 @@ test('senguo-4.0.4：前端仓库存在真实代码改动时，禁止用 applica
   await fs.writeFile(path.join(root, pngRel), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
   await runCli(root, ['record-check', 'BBS-99402', 'visual_acceptance', '--stage', 'S4', '--result', 'passed', '--evidence', pngRel, '--summary', '浏览器实测通过', '--actor', 'agent:antigravity'])
 })
+
+test('前端仓库存在 .tsx/.vue UI 改动时，S3.implementation 强制校验 design-standard 规范核对证据', async (t) => {
+  const preset404 = path.join(TOOL_ROOT, 'presets', 'senguo-4.0.4')
+  const root = await createWorkspace({ presetSource: preset404 })
+  t.after(() => cleanupWorkspace(root))
+
+  const frontendDir = path.join(root, 'web')
+  await initGitRepo(frontendDir, { 'package.json': '{"name":"web-app"}\n', 'src/Page.tsx': 'export const Page = () => null\n' })
+  await fs.writeFile(path.join(frontendDir, 'src/Page.tsx'), 'export const Page = () => <div>ok</div>\n', 'utf8')
+
+  const taskId = 'BBS-99403'
+  await runCli(root, ['init', taskId, '--name', 'UI规范门禁测试', '--product', 'web-app', '--profile', 'standard', '--actor', 'agent:antigravity'])
+  await runCli(root, ['start-stage', taskId, 'S1', '--actor', 'agent:antigravity'])
+  await runCli(root, ['record-artifact', taskId, 'branch', 'feat/ui-gate', '--stage', 'S1', '--kind', 'text', '--actor', 'agent:antigravity'])
+  const st = JSON.parse((await runCli(root, ['status', taskId, '--json'])).stdout)
+  const planRel = path.join(st.document_dir, '方案文档.md')
+  await fs.mkdir(path.dirname(path.join(root, planRel)), { recursive: true })
+  await fs.writeFile(path.join(root, planRel), '# 方案（未写UI规范）\n', 'utf8')
+  await runCli(root, ['record-artifact', taskId, 'solution_plan', planRel, '--stage', 'S1', '--kind', 'path', '--actor', 'agent:antigravity'])
+  await runCli(root, ['record-check', taskId, 'plan_review', '--stage', 'S1', '--result', 'passed', '--actor', 'agent:antigravity'])
+  await runCli(root, ['complete-stage', taskId, 'S1', '--actor', 'agent:antigravity'])
+  await runCli(root, ['approve', taskId, 'plan', '--actor', 'user', '--confirm-content'])
+
+  await runCli(root, ['start-stage', taskId, 'S3', '--actor', 'agent:antigravity'])
+  await runCli(root, ['record-artifact', taskId, 'code_review_report', 'https://example.com/cr', '--stage', 'S3', '--kind', 'url', '--actor', 'agent:antigravity'])
+
+  // 未声明 design-standard 时阻断
+  await assert.rejects(
+    () => runCli(root, ['record-check', taskId, 'implementation', '--stage', 'S3', '--result', 'passed', '--summary', '已完成前端开发', '--actor', 'agent:antigravity']),
+    (err) => /UI_DESIGN_STANDARD_REQUIRED/.test(String(err.stderr || err.message)),
+  )
+
+  // 注明已核对 design-standard 后放行
+  await runCli(root, ['record-check', taskId, 'implementation', '--stage', 'S3', '--result', 'passed', '--summary', '已完成开发；design-standard=projects/senguo-pf-easy-mobile.md', '--actor', 'agent:antigravity'])
+})

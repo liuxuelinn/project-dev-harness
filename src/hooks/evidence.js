@@ -1,3 +1,4 @@
+import fsSync from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
@@ -12,7 +13,18 @@ async function git(directory, args) {
 }
 
 export function repositoryPaths(workspace, state, overrides = []) {
-  const result = Object.fromEntries(state.repositories.map((id) => [id, workspace.repositories[id]]))
+  const taskId = state?.task_id
+  const result = Object.fromEntries(
+    state.repositories.map((id) => {
+      if (workspace?.root && taskId) {
+        const wtPath = path.join(workspace.root, '.worktrees', taskId, id)
+        if (fsSync.existsSync(path.join(wtPath, '.git'))) {
+          return [id, wtPath]
+        }
+      }
+      return [id, workspace.repositories[id]]
+    }),
+  )
   for (const spec of overrides) {
     const separator = spec.indexOf('=')
     const id = spec.slice(0, separator)

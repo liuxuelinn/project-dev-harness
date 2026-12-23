@@ -66,6 +66,10 @@ test('场景更新使确认失效；仅改用例不失效；增量重新确认�
   assert.match((await runCli(f.root, ['complete-stage', task, 'S6'], { expectFailure: true })).stderr, /APPROVAL_CONTENT_STALE/)
   await runCli(f.root, ['require-approval', task, 'test_scenarios', '--scope', 'S6P', '--reason', 'User must confirm added SC-02'])
   await approve(f.root)
+  assert.match((await runCli(f.root, ['complete-stage', task, 'S6'], { expectFailure: true })).stderr, /EVIDENCE_STALE_AFTER_REAPPROVAL/)
+  for (const check of ['test_case_review', 'main_flow_selection']) {
+    await runCli(f.root, ['record-check', task, check, '--stage', 'S6', '--result', 'passed'])
+  }
   await runCli(f.root, ['complete-stage', task, 'S6'])
   await runCli(f.root, ['start-stage', task, 'S6M'])
 })

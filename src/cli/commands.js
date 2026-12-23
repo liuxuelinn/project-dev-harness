@@ -37,7 +37,7 @@ import { verifyTestEnvironmentGate } from '../workflow/test-environment-gate.js'
 import { actorOption, requireOption, requirePositional } from './args.js'
 import { resolveReviewConfiguration } from '../workflow/review.js'
 import { verifyJointReviewGate, verifyReviewCleanGate } from '../workflow/review-gate.js'
-import { verifyVisualAcceptanceGate } from '../workflow/visual-acceptance-gate.js'
+import { verifyUiDesignStandardGate, verifyVisualAcceptanceGate } from '../workflow/visual-acceptance-gate.js'
 import { assertCanAutoApprove } from '../workflow/auto-gate.js'
 import {
   assertArtifactFiles,
@@ -487,6 +487,16 @@ export async function recordCheckCommand(context, positional, options) {
         options,
       })
       : null
+    const uiDesignGate = name === 'implementation' && result === 'passed'
+      ? await verifyUiDesignStandardGate({
+        workspace: context.workspace,
+        state,
+        stage,
+        name,
+        result,
+        options,
+      })
+      : null
     const testEnvironmentGate = name === 'test_environment' && result === 'passed'
       ? verifyTestEnvironmentGate({
         config: context.config,
@@ -510,6 +520,7 @@ export async function recordCheckCommand(context, positional, options) {
         ...(reviewGate ? { review_gate: reviewGate } : {}),
         ...(jointReviewGate ? { joint_review_gate: jointReviewGate } : {}),
         ...(visualAcceptanceGate ? { visual_acceptance_gate: visualAcceptanceGate } : {}),
+        ...(uiDesignGate ? { ui_design_gate: uiDesignGate } : {}),
         ...(testEnvironmentGate ? { test_environment_gate: testEnvironmentGate } : {}),
       },
     })]
@@ -543,7 +554,15 @@ export async function presetStatusCommand(context, positional) {
     fingerprint: context.config.preset.fingerprint,
     path: context.config.preset.path,
   }
-  if (!taskId) return { current }
+  const newTaskPresetPath = context.workspace?.newTaskPresetPath ?? null
+  if (!taskId) {
+    return {
+      current,
+      ...(newTaskPresetPath && newTaskPresetPath !== current.path
+        ? { new_task_preset_path: newTaskPresetPath }
+        : {}),
+    }
+  }
   const loaded = await loadTask(context.workspace, taskId, context.config.validators)
   return {
     task_id: taskId,

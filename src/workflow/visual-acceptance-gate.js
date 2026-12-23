@@ -1,3 +1,4 @@
+import fsSync from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
@@ -6,6 +7,8 @@ import { HarnessError, invariant } from '../errors.js'
 
 const execFileAsync = promisify(execFile)
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i
+const UI_SOURCE_FILE_RE = /\.(vue|tsx|jsx|dart|wxml)$/i
+const DESIGN_STANDARD_EVIDENCE_RE = /(?:design[-_ ]standard|projects\/[a-z0-9_.-]+\.md|UI\s*复用|标杆页)/i
 const NOT_APPLICABLE_RE = /\bapplicability\s*=\s*not_applicable\b/i
 const BACKEND_NAME_RE = /(?:^|[-_])backend$/i
 const FRONTEND_NAME_RE = /(?:^|[-_])(frontend|mobile|web|wxapp|tablet|micro-front|h5|ui)(?:$|[-_])/i
@@ -66,9 +69,16 @@ async function detectModifiedFrontendRepos(workspace, state) {
   const repoIds = Array.isArray(state?.repositories) && state.repositories.length > 0
     ? state.repositories
     : Object.keys(workspace.repositories ?? {})
+  const taskId = state?.task_id
   const modified = []
   for (const id of repoIds) {
-    const directory = workspace.repositories?.[id]
+    let directory = workspace.repositories?.[id]
+    if (workspace?.root && taskId) {
+      const wtDir = path.join(workspace.root, '.worktrees', taskId, id)
+      if (fsSync.existsSync(path.join(wtDir, '.git'))) {
+        directory = wtDir
+      }
+    }
     if (!directory) continue
     if (!(await isFrontendRepository(id, directory))) continue
     if (await hasGitChanges(directory)) modified.push(id)
@@ -134,4 +144,89 @@ export async function verifyVisualAcceptanceGate({
     'VISUAL_ACCEPTANCE_EVIDENCE_INVALID',
   )
   return { mode: 'screenshot', evidence, bytes: stat.size }
+}
+
+async function listChangedFiles(directory) {
+  const files = new Set()
+  try {
+    await git(directory, ['rev-parse', '--is-inside-work-tree'])
+  } catch {
+    return []
+  }
+  try {
+    const porcelain = await git(directory, ['status', '--porcelain', '--', '.', ':(exclude).harness', ':(exclude).codex'])
+    for (const line of porcelain.split(/\r?\n/)) {
+      const file = line.slice(3).trim().split(' -> ').pop()?.trim()
+      if (file) files.add(file)
+    }
+  } catch {}
+  for (const baseRef of ['origin/master', 'master', 'origin/main', 'main']) {
+    try {
+      await git(directory, ['rev-parse', '--verify', '--quiet', baseRef])
+      const diffNames = await git(directory, ['diff', '--name-only', `${baseRef}...HEAD`])
+      for (const line of diffNames.split(/\r?\n/)) {
+        const file = line.trim()
+        if (file) files.add(file)
+      }
+      break
+    } catch {}
+  }
+  return [...files]
+}
+
+export async function verifyUiDesignStandardGate({
+  workspace,
+  state,
+  stage,
+  name,
+  result,
+  options = {},
+}) {
+  if (name !== 'implementation' || result !== 'passed') return null
+  if (!workspace?.root) return null
+
+  const repoIds = Array.isArray(state?.repositories) && state.repositories.length > 0
+    ? state.repositories
+    : Object.keys(workspace.repositories ?? {})
+  const taskId = state?.task_id
+  const uiHits = []
+
+  for (const id of repoIds) {
+    let directory = workspace.repositories?.[id]
+    if (taskId) {
+      const wtDir = path.join(workspace.root, '.worktrees', taskId, id)
+      if (fsSync.existsSync(path.join(wtDir, '.git'))) {
+        directory = wtDir
+      }
+    }
+    if (!directory || !(await isFrontendRepository(id, directory))) continue
+    const changed = (await listChangedFiles(directory)).filter((f) => UI_SOURCE_FILE_RE.test(f))
+    if (changed.length > 0) {
+      uiHits.push({ repo: id, files: changed.slice(0, 5) })
+    }
+  }
+
+  if (uiHits.length === 0) return null
+
+  const summary = options.summary ? String(options.summary) : ''
+  if (DESIGN_STANDARD_EVIDENCE_RE.test(summary)) {
+    return { mode: 'summary', ui_repos: uiHits.map((h) => h.repo) }
+  }
+
+  for (const art of [...(state?.artifacts ?? [])].reverse()) {
+    if (art.invalidated === true || art.kind !== 'path' || !['solution_plan', 'prototype_source'].includes(art.type)) continue
+    const fullPath = path.isAbsolute(art.value) ? art.value : path.resolve(workspace.root, art.value)
+    try {
+      const text = await fs.readFile(fullPath, 'utf8')
+      if (DESIGN_STANDARD_EVIDENCE_RE.test(text)) {
+        return { mode: 'artifact', artifact: art.type, ui_repos: uiHits.map((h) => h.repo) }
+      }
+    } catch {}
+  }
+
+  const hitDesc = uiHits.map((h) => `${h.repo}(${h.files.join(', ')})`).join('; ')
+  throw new HarnessError(
+    `检测到前端 UI 文件改动 [${hitDesc}]，但未检测到 design-standard 规范核对证据；请先读取 ~/.agents/skills/design-standard/SKILL.md 及对应 projects/<repo>.md 核对组件复用与设计底线，并在 ${stage}.implementation 的 --summary 中注明 design-standard=<规范文件名>（或在方案文档记录 UI 复用表）后重新登记。`,
+    'UI_DESIGN_STANDARD_REQUIRED',
+  )
 }
