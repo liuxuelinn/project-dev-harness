@@ -61,6 +61,7 @@ async function isStaleLock(lock, staleMs) {
     if (Number.isInteger(pid) && pid > 0) {
       try {
         process.kill(pid, 0)
+        return false
       } catch (err) {
         if (err && err.code === 'ESRCH') return true
       }
