@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -6,7 +7,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { createEngineContext, loadRuntimeConfig } from '../src/workflow/config.js'
-import { verifyJointReviewGate } from '../src/workflow/review-gate.js'
+import { verifyJointReviewGate, verifyPlanReviewGate } from '../src/workflow/review-gate.js'
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url))
 const TOOL_ROOT = path.resolve(TEST_DIR, '..')
@@ -183,6 +184,168 @@ test('joint_review gate counts derived .worktrees/<taskId>-* repos and blocks st
         env: { ...process.env, HARNESS_REVIEW_ENGINE_CLI: fakeCli },
       }),
       (err) => err.code === 'REVIEW_STALE_BRANCH_SHA',
+    )
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true })
+  }
+})
+
+test('plan_review gate (senguo >= 4.3) enforces prv_ dual-track, plan_sha256 freshness, and guards single_track_ok against DDL/multi-repo', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'harness-plan-gate-'))
+  try {
+    const cfg433 = { preset: { id: 'senguo', version: '4.3.3' } }
+    const planRel = 'docs/BBS-900/方案文档.md'
+    const planAbs = path.join(tmpRoot, planRel)
+    await fs.mkdir(path.dirname(planAbs), { recursive: true })
+    const draftA = '# 方案 A\n\n## Schema 变更\n无任何表结构变更\n'
+    await fs.writeFile(planAbs, draftA, 'utf8')
+    const shaA = crypto.createHash('sha256').update(draftA, 'utf8').digest('hex').slice(0, 16)
+
+    const state = {
+      task_id: 'BBS-900',
+      artifacts: [{ stage: 'S1', type: 'solution_plan', kind: 'path', value: planRel }],
+    }
+
+    const fakeCli = path.join(tmpRoot, 'fake_plan_cli.py')
+    await fs.writeFile(
+      fakeCli,
+      [
+        'import json, sys',
+        'if "doctor" in sys.argv:',
+        '    print(json.dumps({"available_models_count": 3}))',
+        '    sys.exit(0)',
+        'run_id = sys.argv[sys.argv.index("--run-id") + 1]',
+        'if run_id == "prv_valid":',
+        `    print(json.dumps({"ok": True, "run_id": run_id, "task_type": "plan_review", "base_sha": "${shaA}", "external_ok_models": ["m1"], "primary_review_recorded": True, "degraded": False}))`,
+        'elif run_id == "prv_self_blocked":',
+        '    print(json.dumps({"ok": False, "run_id": run_id, "task_type": "plan_review", "error": "primary_review_self_session_forbidden", "missing": ["clean_subagent_isolation"]}))',
+        '    sys.exit(1)',
+        'else:',
+        '    print(json.dumps({"ok": True, "run_id": run_id, "task_type": "design_brainstorm", "external_ok_models": ["m1"], "primary_review_recorded": True, "degraded": False}))',
+      ].join('\n'),
+      'utf8',
+    )
+    const env = { ...process.env, HARNESS_REVIEW_ENGINE_CLI: fakeCli }
+
+    // 1) Missing --review-run-id without applicability=single_track_ok is blocked when external models exist
+    await assert.rejects(
+      () => verifyPlanReviewGate({
+        config: cfg433,
+        workspace: { root: tmpRoot, repositories: {} },
+        state,
+        taskId: 'BBS-900',
+        stage: 'S1',
+        result: 'passed',
+        options: { summary: '主会话口头自审通过' },
+        env,
+      }),
+      (err) => err.code === 'PLAN_REVIEW_DUAL_TRACK_REQUIRED',
+    )
+
+    // 2) Wrong task_type (brn_ instead of prv_) or self-review failure is blocked
+    await assert.rejects(
+      () => verifyPlanReviewGate({
+        config: cfg433,
+        workspace: { root: tmpRoot, repositories: {} },
+        state,
+        taskId: 'BBS-900',
+        stage: 'S1',
+        result: 'passed',
+        options: { 'review-run-id': 'brn_123' },
+        env,
+      }),
+      (err) => err.code === 'PLAN_REVIEW_DUAL_TRACK_REQUIRED',
+    )
+    await assert.rejects(
+      () => verifyPlanReviewGate({
+        config: cfg433,
+        workspace: { root: tmpRoot, repositories: {} },
+        state,
+        taskId: 'BBS-900',
+        stage: 'S1',
+        result: 'passed',
+        options: { 'review-run-id': 'prv_self_blocked' },
+        env,
+      }),
+      (err) => err.code === 'PLAN_REVIEW_DUAL_TRACK_REQUIRED' && /clean_subagent_isolation/.test(err.message),
+    )
+
+    // 3) Valid prv_ against matching plan_sha256 passes
+    const okRes = await verifyPlanReviewGate({
+      config: cfg433,
+      workspace: { root: tmpRoot, repositories: {} },
+      state,
+      taskId: 'BBS-900',
+      stage: 'S1',
+      result: 'passed',
+      options: { 'review-run-id': 'prv_valid' },
+      env,
+    })
+    assert.equal(okRes.mode, 'dual_track')
+    assert.equal(okRes.plan_sha256, shaA)
+
+    // 4) Single-repo 0-DDL low-risk plan allows applicability=single_track_ok
+    const singleOk = await verifyPlanReviewGate({
+      config: cfg433,
+      workspace: { root: tmpRoot, repositories: {} },
+      state,
+      taskId: 'BBS-900',
+      stage: 'S1',
+      result: 'passed',
+      options: { summary: '单仓明确低风险修复；applicability=single_track_ok' },
+      env,
+    })
+    assert.equal(singleOk.mode, 'single_track_exempt')
+
+    // 5) Modifying plan to Draft B with DDL blocks both stale prv_valid AND single_track_ok!
+    await fs.writeFile(planAbs, '# 方案 B\n\n```sql\nALTER TABLE order_info ADD COLUMN tag INT;\n```\n', 'utf8')
+    await assert.rejects(
+      () => verifyPlanReviewGate({
+        config: cfg433,
+        workspace: { root: tmpRoot, repositories: {} },
+        state,
+        taskId: 'BBS-900',
+        stage: 'S1',
+        result: 'passed',
+        options: { 'review-run-id': 'prv_valid' },
+        env,
+      }),
+      (err) => err.code === 'PLAN_REVIEW_STALE_PLAN_SHA',
+    )
+    await assert.rejects(
+      () => verifyPlanReviewGate({
+        config: cfg433,
+        workspace: { root: tmpRoot, repositories: {} },
+        state,
+        taskId: 'BBS-900',
+        stage: 'S1',
+        result: 'passed',
+        options: { summary: 'applicability=single_track_ok' },
+        env,
+      }),
+      (err) => err.code === 'PLAN_REVIEW_DUAL_TRACK_REQUIRED',
+    )
+
+    // 6) >=2 task worktree repos also blocks applicability=single_track_ok even on 0-DDL plan
+    await fs.writeFile(planAbs, draftA, 'utf8')
+    const wt1 = path.join(tmpRoot, '.worktrees', 'BBS-900', 'repo-a')
+    const wt2 = path.join(tmpRoot, '.worktrees', 'BBS-900', 'repo-b')
+    await fs.mkdir(wt1, { recursive: true })
+    await fs.mkdir(wt2, { recursive: true })
+    initTempGitRepo(wt1, false)
+    initTempGitRepo(wt2, false)
+    await assert.rejects(
+      () => verifyPlanReviewGate({
+        config: cfg433,
+        workspace: { root: tmpRoot, repositories: {} },
+        state,
+        taskId: 'BBS-900',
+        stage: 'S1',
+        result: 'passed',
+        options: { summary: 'applicability=single_track_ok' },
+        env,
+      }),
+      (err) => err.code === 'PLAN_REVIEW_DUAL_TRACK_REQUIRED',
     )
   } finally {
     await fs.rm(tmpRoot, { recursive: true, force: true })

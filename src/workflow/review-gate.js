@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fsSync from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
@@ -5,6 +6,7 @@ import path from 'node:path'
 import { execFile, spawnSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import { HarnessError, invariant } from '../errors.js'
+import { countTaskWorktrees, detectPlanSchemaChangeLine } from './auto-gate.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -185,6 +187,166 @@ export async function verifyReviewCleanGate({
 }
 
 const NOT_APPLICABLE_RE = /\bapplicability\s*=\s*not_applicable\b/i
+const SINGLE_TRACK_PLAN_OK_RE = /\bapplicability\s*=\s*single_track_ok\b/i
+
+export function isPlanReviewDualTrackGateEnabled(config) {
+  if (config?.preset?.id !== 'senguo') return false
+  const m = String(config?.preset?.version || '').trim().match(/^(\d+)\.(\d+)/)
+  if (!m) return false
+  const major = Number(m[1])
+  const minor = Number(m[2])
+  return major > 4 || (major === 4 && minor >= 3)
+}
+
+async function readBoundSolutionPlan(workspace, state) {
+  if (!workspace?.root || !Array.isArray(state?.artifacts)) return null
+  const match = [...state.artifacts]
+    .reverse()
+    .find((item) => item.type === 'solution_plan' && item.invalidated !== true && item.kind === 'path' && item.value)
+  if (!match) return null
+  const fullPath = path.isAbsolute(match.value)
+    ? match.value
+    : path.resolve(workspace.root, match.value)
+  try {
+    const content = await fs.readFile(fullPath, 'utf8')
+    const sha16 = crypto.createHash('sha256').update(content.trim(), 'utf8').digest('hex').slice(0, 16)
+    const rawSha16 = crypto.createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 16)
+    return { path: fullPath, content, sha16, rawSha16 }
+  } catch {
+    return null
+  }
+}
+
+export async function verifyPlanReviewGate({
+  config = null,
+  workspace = null,
+  state = null,
+  taskId,
+  stage,
+  result,
+  options = {},
+  env = process.env,
+}) {
+  if (result !== 'passed') return null
+  const runId = extractReviewRunId(options)
+  if (!runId && !isPlanReviewDualTrackGateEnabled(config)) return null
+
+  const cliPath = await resolveReviewEngineCli(env)
+  if (!cliPath) return null
+
+  const summary = options.summary ? String(options.summary) : ''
+  const boundPlan = await readBoundSolutionPlan(workspace, state)
+  const degradeReason = options['degrade-reason'] && options['degrade-reason'] !== true
+    ? String(options['degrade-reason']).trim()
+    : ''
+  const allowFallback = options['allow-review-fallback'] === true
+  const userAuthorizedDegrade = options['user-authorized-degrade'] === true
+
+  if (runId) {
+    const args = ['verify-round', '--run-id', runId, '--task-id', taskId, '--require-clean']
+    if (allowFallback || userAuthorizedDegrade) args.push('--allow-fallback')
+    if (degradeReason) args.push('--degrade-reason', degradeReason)
+    if (userAuthorizedDegrade) args.push('--user-authorized-degrade')
+
+    const execRes = await runReviewEngineCli(cliPath, args, env)
+    const gate = execRes.json
+    invariant(gate && typeof gate === 'object', `verify-round 返回了无法解析的输出（run_id=${runId}）。`, 'REVIEW_ENGINE_EXECUTION_FAILED')
+
+    if (execRes.code !== 0 || gate.ok !== true || gate.task_type !== 'plan_review') {
+      const typeMismatch = gate.task_type && gate.task_type !== 'plan_review'
+        ? `task_type 应为 plan_review，实际为 ${gate.task_type}`
+        : ''
+      const missing = Array.isArray(gate.missing) && gate.missing.length > 0
+        ? `缺失项：${gate.missing.join(', ')}`
+        : ''
+      const errDetail = gate.error ? `原因：${gate.error}` : ''
+      const details = [typeMismatch, errDetail, missing].filter(Boolean).join('；')
+      throw new HarnessError(
+        `${stage}.plan_review 开发前方案双轨评审门禁未通过（run_id=${runId}${details ? `，${details}` : ''}）。请执行 cli.py plan-review（run_id 以 prv_ 开头）并派发全新无历史只读子代理完成 record-primary-review 与 verify-round（严禁主会话自己审自己）。`,
+        'PLAN_REVIEW_DUAL_TRACK_REQUIRED',
+      )
+    }
+
+    const recordedPlanSha = typeof gate.base_sha === 'string' ? gate.base_sha.trim().toLowerCase() : ''
+    if (/^[0-9a-f]{16}$/.test(recordedPlanSha) && boundPlan) {
+      if (recordedPlanSha !== boundPlan.rawSha16 && recordedPlanSha !== boundPlan.sha16) {
+        throw new HarnessError(
+          `${stage}.plan_review 绑定的评审记录（run_id=${runId}）针对旧版方案文档（sha=${recordedPlanSha}），当前 ${path.basename(boundPlan.path)} 已变更（sha=${boundPlan.rawSha16}）。请对最新版方案重新执行评审后再登记。`,
+          'PLAN_REVIEW_STALE_PLAN_SHA',
+        )
+      }
+    }
+
+    return {
+      mode: gate.degraded ? 'degraded' : 'dual_track',
+      run_id: runId,
+      task_type: gate.task_type,
+      plan_sha256: recordedPlanSha || boundPlan?.rawSha16 || null,
+      external_ok_models: Array.isArray(gate.external_ok_models) ? gate.external_ok_models : [],
+      primary_review_recorded: Boolean(gate.primary_review_recorded),
+      degraded: Boolean(gate.degraded),
+      degraded_reason: gate.degraded_reason || null,
+    }
+  }
+
+  if (SINGLE_TRACK_PLAN_OK_RE.test(summary)) {
+    const worktreeRepos = countTaskWorktrees(workspace, state)
+    if (worktreeRepos >= 2) {
+      throw new HarnessError(
+        `检测到任务已创建 ${worktreeRepos} 个仓库工作树，属跨仓方案，禁止用 applicability=single_track_ok 跳过 ${stage}.plan_review 多模型双轨评审。请执行 cli.py plan-review + 干净只读子代理并传入 --review-run-id <prv_...>。`,
+        'PLAN_REVIEW_DUAL_TRACK_REQUIRED',
+      )
+    }
+    const schemaHit = boundPlan ? detectPlanSchemaChangeLine(boundPlan.content) : null
+    if (schemaHit) {
+      throw new HarnessError(
+        `检测到方案文档包含数据库表结构/索引变更（${schemaHit.line.trim().slice(0, 80)}），命中高风险强制双轨评审条件，禁止用 applicability=single_track_ok 跳过 ${stage}.plan_review 多模型双轨评审。`,
+        'PLAN_REVIEW_DUAL_TRACK_REQUIRED',
+      )
+    }
+    return {
+      mode: 'single_track_exempt',
+      applicability: 'single_track_ok',
+      worktree_repos: worktreeRepos,
+      run_id: null,
+    }
+  }
+
+  const doctorRes = await runReviewEngineCli(cliPath, ['doctor'], env)
+  const doctor = doctorRes.json
+  invariant(doctor && typeof doctor === 'object', '多模型审查引擎 doctor 返回了无法解析的输出。', 'REVIEW_ENGINE_EXECUTION_FAILED')
+  const availableCount = Number(doctor.available_models_count ?? 0)
+
+  if (availableCount === 0) {
+    invariant(
+      degradeReason.length > 0,
+      `当前无可用外部审查模型，降级通过 ${stage}.plan_review 必须显式传入 --degrade-reason "<原因>"。`,
+      'REVIEW_DEGRADE_REASON_REQUIRED',
+    )
+    return {
+      mode: 'no_external_models_degraded',
+      run_id: null,
+      degraded: true,
+      degraded_reason: degradeReason,
+      available_external_models: 0,
+    }
+  }
+
+  if (userAuthorizedDegrade && degradeReason) {
+    return {
+      mode: 'user_authorized_degraded',
+      run_id: null,
+      degraded: true,
+      degraded_reason: degradeReason,
+      available_external_models: availableCount,
+    }
+  }
+
+  throw new HarnessError(
+    `${stage}.plan_review 门禁要求传入双轨方案评审 --review-run-id <prv_...>（外部多模型 plan-review + 全新无历史只读子代理 + verify-round）；若确属单仓、0 Schema 变更且路线唯一的低风险需求，请在 --summary 中显式标注 applicability=single_track_ok。`,
+    'PLAN_REVIEW_DUAL_TRACK_REQUIRED',
+  )
+}
 
 function resolveGitBaseRef(root) {
   const symRes = spawnSync('git', ['--no-optional-locks', '-C', root, 'symbolic-ref', '-q', 'refs/remotes/origin/HEAD'], {

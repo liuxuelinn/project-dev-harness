@@ -40,7 +40,20 @@ function findOpenQuestionInSection7(content) {
   return null
 }
 
-function countTaskWorktrees(workspace, state) {
+export function detectPlanSchemaChangeLine(content) {
+  const lines = String(content || '').split(/\r?\n/)
+  const ddlLine = lines.find(
+    (line) => DDL_PATTERN.test(line) && !/(?:不执行|无需|不需要|无|不涉及|不新增|免)\s*(?:任何)?\s*(?:SQL|DDL|CREATE|ALTER|DROP|ADD|MODIFY|CHANGE)/i.test(line),
+  )
+  if (ddlLine) return { kind: 'sql_ddl', line: ddlLine }
+  const chineseDdlLine = lines.find(
+    (line) => CHINESE_DDL_LINE_PATTERN.test(line) && !NEGATIVE_SCHEMA_PREFIX_RE.test(line),
+  )
+  if (chineseDdlLine) return { kind: 'chinese_ddl', line: chineseDdlLine }
+  return null
+}
+
+export function countTaskWorktrees(workspace, state) {
   if (!workspace?.root || !state?.task_id) return 0
   const wtRoot = path.join(workspace.root, '.worktrees')
   if (!fsSync.existsSync(wtRoot)) return 0
@@ -180,22 +193,17 @@ export async function assertCanAutoApprove(config, workspace, state, name, optio
   for (const file of boundFiles) {
     const content = await fs.readFile(file.path, 'utf8')
     if (autoGate.require_zero_schema_changes !== false) {
-      const ddlLine = content.split(/\r?\n/).find(
-        (line) => DDL_PATTERN.test(line) && !/(?:不执行|无需|不需要|无|不涉及|不新增|免)\s*(?:任何)?\s*(?:SQL|DDL|CREATE|ALTER|DROP|ADD|MODIFY|CHANGE)/i.test(line),
-      )
-      if (ddlLine) {
+      const schemaHit = detectPlanSchemaChangeLine(content)
+      if (schemaHit?.kind === 'sql_ddl') {
         invariant(
           false,
           `产物 ${path.basename(file.path)} 中检测到 SQL DDL 语句，与 --schema-changes 0 冲突，必须转人工确认（--actor user）。`,
           'AUTO_GATE_DOC_HAS_DDL',
         )
       }
-      const chineseDdlLine = content.split(/\r?\n/).find(
-        (line) => CHINESE_DDL_LINE_PATTERN.test(line) && !NEGATIVE_SCHEMA_PREFIX_RE.test(line),
-      )
       invariant(
-        !chineseDdlLine,
-        `产物 ${path.basename(file.path)} 中检测到中文表结构/索引变更描述（${chineseDdlLine?.trim().slice(0, 80)}），与 --schema-changes 0 冲突，必须转人工确认（--actor user）。`,
+        !schemaHit,
+        `产物 ${path.basename(file.path)} 中检测到中文表结构/索引变更描述（${schemaHit?.line?.trim().slice(0, 80)}），与 --schema-changes 0 冲突，必须转人工确认（--actor user）。`,
         'AUTO_GATE_DOC_HAS_DDL',
       )
     }

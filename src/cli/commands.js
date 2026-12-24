@@ -36,7 +36,12 @@ import { assertTaskId, resolveInside, safeDocumentDirectoryName, taskPaths } fro
 import { verifyTestEnvironmentGate } from '../workflow/test-environment-gate.js'
 import { actorOption, requireOption, requirePositional } from './args.js'
 import { resolveReviewConfiguration } from '../workflow/review.js'
-import { verifyJointReviewGate, verifyProductReportGate, verifyReviewCleanGate } from '../workflow/review-gate.js'
+import {
+  verifyJointReviewGate,
+  verifyPlanReviewGate,
+  verifyProductReportGate,
+  verifyReviewCleanGate,
+} from '../workflow/review-gate.js'
 import { verifyUiDesignStandardGate, verifyVisualAcceptanceGate } from '../workflow/visual-acceptance-gate.js'
 import { assertCanAutoApprove } from '../workflow/auto-gate.js'
 import {
@@ -469,6 +474,9 @@ export async function recordCheckCommand(context, positional, options) {
     const contentBinding = result === 'passed'
       ? await createCheckContentBinding(context.config, context.workspace, state, stage, name)
       : null
+    const planReviewGate = name === 'plan_review' && result === 'passed'
+      ? await verifyPlanReviewGate({ config: context.config, workspace: context.workspace, state, taskId, stage, result, options })
+      : null
     const reviewGate = name === 'review_clean' && result === 'passed'
       ? await verifyReviewCleanGate({ workspace: context.workspace, state, taskId, stage, result, options })
       : null
@@ -526,6 +534,7 @@ export async function recordCheckCommand(context, positional, options) {
         evidence,
         summary: options.summary ? String(options.summary) : null,
         ...(contentBinding ? { content_binding: contentBinding } : {}),
+        ...(planReviewGate ? { plan_review_gate: planReviewGate } : {}),
         ...(reviewGate ? { review_gate: reviewGate } : {}),
         ...(jointReviewGate ? { joint_review_gate: jointReviewGate } : {}),
         ...(visualAcceptanceGate ? { visual_acceptance_gate: visualAcceptanceGate } : {}),
