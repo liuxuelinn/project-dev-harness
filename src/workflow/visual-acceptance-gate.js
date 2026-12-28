@@ -8,8 +8,19 @@ import { HarnessError, invariant } from '../errors.js'
 const execFileAsync = promisify(execFile)
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i
 const UI_SOURCE_FILE_RE = /\.(vue|tsx|jsx|dart|wxml)$/i
+const UI_TEST_FILE_RE = /(?:^|\/)(?:__tests__|tests?)\/|\.(?:test|spec)\.[a-z0-9]+$/i
 const DESIGN_STANDARD_EVIDENCE_RE = /(?:design[-_ ]standard|projects\/[a-z0-9_.-]+\.md|UI\s*复用|标杆页)/i
 const NOT_APPLICABLE_RE = /\bapplicability\s*=\s*not_applicable\b/i
+const VISUAL_BLIND_REVIEW_RE = /\bvisual_blind_review\s*[:：=]\s*passed\b/i
+const BENCHMARK_VALUE_RE = /(?:benchmark|标杆(?:页|页面|对照))\s*[:：=]\s*([^\s,，;；]+)/i
+const BENCHMARK_INVALID_VALUE_RE = /^(?:none|null|na|n\/a|nil|无|没有|跳过|待补|-+|tbd)$/i
+const STRIP_TOKEN_WRAPPER_RE = /^[`"'《<【(（\s]+|[`"'》>】)）。.!?！？\s]+$/g
+const BLIND_ISSUES_VALUE_RE = /\bblind_review_issues\s*[:：=]\s*([^\s,，;；]+)/i
+const BLIND_ISSUES_VALID_VALUE_RE = /^(?:0(?:_(?:issues?|fixed|resolved))?|[1-9]\d*_(?:fixed|resolved))$/i
+const BLIND_ISSUES_CN_RE = /(?:(?:已)?(?:清零|修复)\s*\d+\s*[项个]|0\s*P0\s*[/／,，、\s]+\s*0\s*P1|无\s*P0\s*[/／,，、\s]+(?:0\s*)?P1|P0\s*[/／,，、\s]*P1\s*(?:已)?清零)/i
+const BLIND_ISSUES_UNFIXED_RE = /(?:\b(?:[1-9]\d*[_ ]?(?:open|unfixed|unresolved|pending)|(?:open|unfixed|unresolved|pending)[_ ]?(?:issues?|p0|p1))\b|[1-9]\d*\s*[项个]?\s*(?:未修|待修)|(?:仍有|存在|遗留)\s*(?:未修|待修))/i
+const FULL_UI_PROFILES = new Set(['full-ui', 'full-stack'])
+const BLIND_REVIEW_UI_VIEW_THRESHOLD = 3
 const BACKEND_NAME_RE = /(?:^|[-_])backend$/i
 const FRONTEND_NAME_RE = /(?:^|[-_])(frontend|mobile|web|wxapp|tablet|micro-front|h5|ui)(?:$|[-_])/i
 
@@ -25,7 +36,7 @@ async function fileExists(target) {
 async function git(directory, args) {
   const { stdout } = await execFileAsync(
     'git',
-    ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', directory, ...args],
+    ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false', '-C', directory, ...args],
     { timeout: 2000, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' },
   )
   return stdout
@@ -105,6 +116,76 @@ async function detectModifiedFrontendRepos(workspace, state) {
   return modified
 }
 
+function unquoteGitPath(raw) {
+  const s = raw.trim()
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    return s.slice(1, -1).replace(/\\(["\\])/g, '$1')
+  }
+  return s
+}
+
+async function listChangedFiles(directory) {
+  const files = new Set()
+  try {
+    await git(directory, ['rev-parse', '--is-inside-work-tree'])
+  } catch {
+    return []
+  }
+
+  let usedMergeBase = false
+  for (const baseRef of ['origin/master', 'master', 'origin/main', 'main']) {
+    try {
+      await git(directory, ['rev-parse', '--verify', '--quiet', baseRef])
+      const mergeBase = (await git(directory, ['merge-base', baseRef, 'HEAD'])).trim()
+      if (mergeBase) {
+        const diffNames = await git(directory, ['diff', '--name-only', '--diff-filter=ACMR', mergeBase, '--', '.', ':(exclude).harness', ':(exclude).codex'])
+        for (const line of diffNames.split(/\r?\n/)) {
+          const file = unquoteGitPath(line)
+          if (file) files.add(file)
+        }
+        usedMergeBase = true
+      }
+      break
+    } catch {}
+  }
+
+  try {
+    const porcelain = await git(directory, ['status', '--porcelain', '-uall', '--', '.', ':(exclude).harness', ':(exclude).codex'])
+    for (const line of porcelain.split(/\r?\n/)) {
+      if (!line) continue
+      const statusCode = line.slice(0, 2)
+      if (usedMergeBase && statusCode !== '??') continue
+      if (statusCode.includes('D')) continue
+      const rawPath = line.slice(3).trim().split(' -> ').pop() || ''
+      const file = unquoteGitPath(rawPath)
+      if (file) files.add(file)
+    }
+  } catch {}
+  return [...files]
+}
+
+async function detectModifiedUiSourceFiles(workspace, state) {
+  if (!workspace?.root) return []
+  const repoIds = Array.isArray(state?.repositories) && state.repositories.length > 0
+    ? state.repositories
+    : Object.keys(workspace.repositories ?? {})
+  const hits = []
+  for (const id of repoIds) {
+    const dirs = resolveTaskRepoDirectories(workspace, state, id)
+    const repoUiFiles = new Set()
+    for (const directory of dirs) {
+      if (!(await isFrontendRepository(id, directory))) continue
+      for (const f of await listChangedFiles(directory)) {
+        if (UI_SOURCE_FILE_RE.test(f) && !UI_TEST_FILE_RE.test(f)) repoUiFiles.add(f)
+      }
+    }
+    if (repoUiFiles.size > 0) {
+      hits.push({ repo: id, files: [...repoUiFiles] })
+    }
+  }
+  return hits
+}
+
 export function isVisualAcceptanceGateEnabled(config) {
   const description = config?.evidenceCatalog?.checks?.visual_acceptance?.description
   return typeof description === 'string'
@@ -162,35 +243,43 @@ export async function verifyVisualAcceptanceGate({
     `${stage}.visual_acceptance 的截图文件必须是非空普通文件：${evidence}`,
     'VISUAL_ACCEPTANCE_EVIDENCE_INVALID',
   )
-  return { mode: 'screenshot', evidence, bytes: stat.size }
-}
 
-async function listChangedFiles(directory) {
-  const files = new Set()
-  try {
-    await git(directory, ['rev-parse', '--is-inside-work-tree'])
-  } catch {
-    return []
-  }
-  try {
-    const porcelain = await git(directory, ['status', '--porcelain', '--', '.', ':(exclude).harness', ':(exclude).codex'])
-    for (const line of porcelain.split(/\r?\n/)) {
-      const file = line.slice(3).trim().split(' -> ').pop()?.trim()
-      if (file) files.add(file)
+  const uiViewHits = await detectModifiedUiSourceFiles(workspace, state)
+  const uiViewCount = uiViewHits.reduce((sum, item) => sum + item.files.length, 0)
+  const isFullUiProfile = FULL_UI_PROFILES.has(state?.profile)
+  const requiresBlindReview = isFullUiProfile || uiViewCount >= BLIND_REVIEW_UI_VIEW_THRESHOLD
+
+  if (requiresBlindReview) {
+    const missing = []
+    if (!VISUAL_BLIND_REVIEW_RE.test(summary)) missing.push('visual_blind_review=passed')
+    const benchmarkMatch = BENCHMARK_VALUE_RE.exec(summary)
+    const benchmarkVal = benchmarkMatch ? benchmarkMatch[1].replace(STRIP_TOKEN_WRAPPER_RE, '') : ''
+    if (!benchmarkVal || BENCHMARK_INVALID_VALUE_RE.test(benchmarkVal)) {
+      missing.push('benchmark=<同产品标杆页>')
     }
-  } catch {}
-  for (const baseRef of ['origin/master', 'master', 'origin/main', 'main']) {
-    try {
-      await git(directory, ['rev-parse', '--verify', '--quiet', baseRef])
-      const diffNames = await git(directory, ['diff', '--name-only', `${baseRef}...HEAD`])
-      for (const line of diffNames.split(/\r?\n/)) {
-        const file = line.trim()
-        if (file) files.add(file)
-      }
-      break
-    } catch {}
+    const summaryWithoutBenchmark = benchmarkMatch ? summary.replace(benchmarkMatch[0], '') : summary
+    const issuesMatch = BLIND_ISSUES_VALUE_RE.exec(summaryWithoutBenchmark)
+    const issuesVal = issuesMatch ? issuesMatch[1].replace(STRIP_TOKEN_WRAPPER_RE, '') : ''
+    const hasValidIssues = !BLIND_ISSUES_UNFIXED_RE.test(summaryWithoutBenchmark) && (
+      (issuesVal && BLIND_ISSUES_VALID_VALUE_RE.test(issuesVal))
+      || BLIND_ISSUES_CN_RE.test(summaryWithoutBenchmark)
+    )
+    if (!hasValidIssues) {
+      missing.push('blind_review_issues=<已清零/修复数，如 2_fixed 或 0_issues>')
+    }
+    if (missing.length > 0) {
+      const triggerReason = isFullUiProfile
+        ? `profile=${state.profile}`
+        : `前端改动 ${uiViewCount} 个 UI 视图/组件文件（≥${BLIND_REVIEW_UI_VIEW_THRESHOLD}）`
+      throw new HarnessError(
+        `触发重型 UI 视觉门禁（${triggerReason}），${stage}.visual_acceptance 的 --summary 缺少有效独立视觉盲审证据 [${missing.join(', ')}]；请采集全视图长图与同产品标杆页截图，由干净上下文独立子代理（Model="flash"）并排视觉找茬并清零 P0/P1 后，在 --summary 中附带例如：visual_blind_review=passed, benchmark=<标杆页路径或名称>, blind_review_issues=2_fixed。`,
+        'VISUAL_BLIND_REVIEW_REQUIRED',
+      )
+    }
+    return { mode: 'screenshot', evidence, bytes: stat.size, blind_review_required: true, ui_view_count: uiViewCount }
   }
-  return [...files]
+
+  return { mode: 'screenshot', evidence, bytes: stat.size, blind_review_required: false, ui_view_count: uiViewCount }
 }
 
 export async function verifyUiDesignStandardGate({
@@ -204,24 +293,10 @@ export async function verifyUiDesignStandardGate({
   if (name !== 'implementation' || result !== 'passed') return null
   if (!workspace?.root) return null
 
-  const repoIds = Array.isArray(state?.repositories) && state.repositories.length > 0
-    ? state.repositories
-    : Object.keys(workspace.repositories ?? {})
-  const uiHits = []
-
-  for (const id of repoIds) {
-    const dirs = resolveTaskRepoDirectories(workspace, state, id)
-    const repoUiFiles = new Set()
-    for (const directory of dirs) {
-      if (!(await isFrontendRepository(id, directory))) continue
-      for (const f of await listChangedFiles(directory)) {
-        if (UI_SOURCE_FILE_RE.test(f)) repoUiFiles.add(f)
-      }
-    }
-    if (repoUiFiles.size > 0) {
-      uiHits.push({ repo: id, files: [...repoUiFiles].slice(0, 5) })
-    }
-  }
+  const uiHits = (await detectModifiedUiSourceFiles(workspace, state)).map((h) => ({
+    repo: h.repo,
+    files: h.files.slice(0, 5),
+  }))
 
   if (uiHits.length === 0) return null
 
