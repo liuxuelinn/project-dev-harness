@@ -138,6 +138,7 @@ export function assertCanStartStage(config, state, stageId) {
 }
 
 export function assertCanCompleteStage(config, state, stageId) {
+  invariant(state.status === 'active', `任务状态 ${state.status} 不能完成阶段。`, 'TASK_NOT_ACTIVE')
   invariant(state.current_stage === stageId, `当前阶段不是 ${stageId}。`, 'STAGE_OUT_OF_ORDER')
   const stage = state.stages[stageId]
   invariant(stage?.status === 'in_progress', `${stageId} 必须先开始才能完成。`, 'STAGE_STATUS_INVALID')
@@ -156,6 +157,7 @@ export function assertCanCompleteStage(config, state, stageId) {
 }
 
 export function assertCanSkipStage(config, state, stageId, actor, options = {}) {
+  invariant(state.status === 'active', `任务状态 ${state.status} 不能跳过阶段。`, 'TASK_NOT_ACTIVE')
   const stage = state.stages[stageId]
   invariant(stage, `未知阶段：${stageId}`, 'STAGE_UNKNOWN')
   if (!stage.selected) {
@@ -203,6 +205,7 @@ export function assertCanUnskipStage(config, state, stageId, actor, options = {}
 }
 
 export function assertCanBlockStage(state, stageId) {
+  invariant(state.status === 'active', `任务状态 ${state.status} 不能阻塞阶段。`, 'TASK_NOT_ACTIVE')
   invariant(state.current_stage === stageId, `只能阻塞当前阶段 ${state.current_stage ?? '无'}。`, 'STAGE_OUT_OF_ORDER')
   const status = state.stages[stageId]?.status
   invariant(status === 'pending' || status === 'in_progress', `${stageId} 当前状态不能阻塞。`, 'STAGE_STATUS_INVALID')
@@ -223,6 +226,7 @@ export function assertCanRecordRecovery(state, stageId) {
 }
 
 export function assertCanUnblock(state, blockerId) {
+  invariant(state.status === 'active', `任务状态 ${state.status} 不能解除阻塞。`, 'TASK_NOT_ACTIVE')
   invariant(
     state.blockers.some((blocker) => blocker.id === blockerId && blocker.status === 'open'),
     `阻塞项 ${blockerId} 不存在或已解决。`,
@@ -260,6 +264,7 @@ export function assertApprovalsConsistent(config, state) {
 }
 
 export function assertCanApprove(config, state, name) {
+  invariant(state.status === 'active', `任务状态 ${state.status} 不能批准审批项。`, 'TASK_NOT_ACTIVE')
   invariant(config.evidenceCatalog.approvals[name], `审批项 ${name} 未在 Evidence Catalog 中定义。`, 'APPROVAL_UNKNOWN')
   const owner = config.stages.find((stage) => (stage.approvals_after ?? []).includes(name))
   const existing = state.approvals[name]
@@ -345,6 +350,7 @@ export function assertCanRecordEvidence(config, state, stageId, options = {}) {
 }
 
 export function assertCanCompleteTask(state) {
+  invariant(state.status === 'active', `任务状态 ${state.status} 不能完成任务。`, 'TASK_NOT_ACTIVE')
   invariant(openBlockers(state).length === 0, '任务仍有未解决阻塞项。', 'TASK_BLOCKED')
   invariant(pendingApprovals(state).length === 0, '任务仍有待审批项。', 'APPROVAL_PENDING')
   const incomplete = state.selected_stages.filter((id) => !['completed', 'skipped'].includes(state.stages[id].status))

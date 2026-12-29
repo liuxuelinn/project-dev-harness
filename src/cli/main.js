@@ -4,6 +4,7 @@ import {
   approveCommand,
   bindPresetCommand,
   blockCommand,
+  cancelCommand,
   completeStageCommand,
   initCommand,
   migratePresetCommand,
@@ -13,8 +14,10 @@ import {
   recordArtifactCommand,
   recordCheckCommand,
   recordRecoveryCommand,
+  resumeCommand,
   reviewConfigCommand,
   requireApprovalCommand,
+  shelveCommand,
   skipStageCommand,
   unskipStageCommand,
   startStageCommand,
@@ -59,6 +62,9 @@ const HELP = `Project Dev Harness
   block <task> <stage> --reason <reason>
   record-recovery <task> <stage> --result passed|failed --action <action> --summary <summary>
   unblock <task> <blocker-id> [--note <note>]
+  shelve <task> --reason <reason> [--actor <actor>]
+  cancel <task> --reason <reason> [--actor <actor>]
+  resume <task> [--note <note>] [--actor <actor>]
   require-approval <task> <name> --reason <reason> [--scope <stage>]
   approve <task> <name> --actor user [--confirm-content] [--note <note>]
   approve <task> <name> --actor policy:auto_gate --schema-changes 0 --repos <n> --open-questions 0 --high-risk-domains none [--note <note>]
@@ -89,6 +95,9 @@ const COMMANDS = {
   'unskip-stage': unskipStageCommand,
   block: blockCommand,
   unblock: unblockCommand,
+  shelve: shelveCommand,
+  cancel: cancelCommand,
+  resume: resumeCommand,
   'require-approval': requireApprovalCommand,
   approve: approveCommand,
   'record-artifact': recordArtifactCommand,

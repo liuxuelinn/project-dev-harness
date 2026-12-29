@@ -27,7 +27,10 @@
         "approval.granted",
         "artifact.recorded",
         "check.recorded",
-        "task.completed"
+        "task.completed",
+        "task.cancelled",
+        "task.shelved",
+        "task.resumed"
       ]
     },
     "payload": { "type": "object" }

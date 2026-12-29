@@ -1,6 +1,9 @@
 import { migrateProfileState, profileMigrationChanged } from '../projector/profile-migration.js'
+import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
+import { promisify } from 'node:util'
 import YAML from 'yaml'
 import { HarnessError, invariant } from '../errors.js'
 import { createEvent } from '../events/event.js'
@@ -194,7 +197,7 @@ export async function startStageCommand(context, positional, options) {
 export async function completeStageCommand(context, positional, options) {
   const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
   const stage = requirePositional(positional, 1, 'stage')
-  return (await mutateBoundTask(context, taskId, async (state, events) => {
+  const state = (await mutateBoundTask(context, taskId, async (state, events) => {
     assertCanCompleteStage(context.config, state, stage)
     assertDownstreamEvidenceFreshAfterReapproval(context.config, state, stage)
     await assertArtifactFiles(context.config, context.workspace, state, [stage])
@@ -224,6 +227,10 @@ export async function completeStageCommand(context, positional, options) {
       createEvent({ taskId, actor, type: 'task.completed', payload: {} }),
     ]
   })).state
+  if (state.status === 'completed') {
+    await syncAntigravityTitleBestEffort(taskId, 'verify')
+  }
+  return state
 }
 
 export async function skipStageCommand(context, positional, options) {
@@ -714,6 +721,73 @@ export async function migratePresetCommand(context, positional, options) {
   })).state
 }
 
+const execFileAsync = promisify(execFile)
+
+async function syncAntigravityTitleBestEffort(taskId, status) {
+  if (!process.env.ANTIGRAVITY_LS_ADDRESS || !process.env.ANTIGRAVITY_CSRF_TOKEN) return
+  const helperPath = path.join(os.homedir(), '.config', 'agent-prefs', 'collab_helper.py')
+  const match = String(taskId || '').match(/(\d{4,7})/)
+  if (!match) return
+  try {
+    await execFileAsync('python3', [helperPath, 'set-status', status, '--bbs-id', match[1]], {
+      timeout: 5000,
+    })
+  } catch { /* Best-effort UI title sync; never block CLI state transitions. */ }
+}
+
+export async function cancelCommand(context, positional, options) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const reason = requireOption(options, 'reason')
+  const actor = actorOption(options)
+  const state = (await mutateTask(context.workspace, taskId, context.config.validators, (current) => {
+    invariant(
+      ['active', 'shelved'].includes(current.status),
+      `任务 ${taskId} 当前状态为 ${current.status}，不能取消。`,
+      'TASK_STATUS_INVALID',
+    )
+    return [createEvent({ taskId, actor, type: 'task.cancelled', payload: { reason } })]
+  })).state
+  await syncAntigravityTitleBestEffort(taskId, 'cancelled')
+  return state
+}
+
+export async function shelveCommand(context, positional, options) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const reason = requireOption(options, 'reason')
+  const actor = actorOption(options)
+  const state = (await mutateTask(context.workspace, taskId, context.config.validators, (current) => {
+    invariant(
+      current.status === 'active',
+      `任务 ${taskId} 当前状态为 ${current.status}，只有进行中的任务可以搁置。`,
+      'TASK_STATUS_INVALID',
+    )
+    return [createEvent({ taskId, actor, type: 'task.shelved', payload: { reason } })]
+  })).state
+  await syncAntigravityTitleBestEffort(taskId, 'shelved')
+  return state
+}
+
+export async function resumeCommand(context, positional, options) {
+  const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
+  const note = options.note ? String(options.note) : null
+  const actor = actorOption(options)
+  const state = (await mutateTask(context.workspace, taskId, context.config.validators, (current) => {
+    invariant(
+      ['shelved', 'cancelled'].includes(current.status),
+      `任务 ${taskId} 当前状态为 ${current.status}，不需要恢复。`,
+      'TASK_STATUS_INVALID',
+    )
+    return [createEvent({
+      taskId,
+      actor,
+      type: 'task.resumed',
+      payload: note ? { note } : {},
+    })]
+  })).state
+  await syncAntigravityTitleBestEffort(taskId, 'working')
+  return state
+}
+
 export async function rebuildCommand(context, positional) {
   const taskId = assertTaskId(requirePositional(positional, 0, 'task-id'))
   return (await rebuildTask(context.workspace, taskId, context.config.validators)).state
@@ -739,6 +813,8 @@ function summarizeEvent(event) {
   if (event.type.startsWith('preset.')) return `${payload.id}@${payload.version}`
   if (payload.name) return payload.name
   if (payload.type) return `${payload.type}=${payload.value}`
+  if (payload.reason) return payload.reason
+  if (payload.note) return payload.note
   return ''
 }
 

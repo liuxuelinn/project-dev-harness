@@ -40,7 +40,7 @@ function getStage(state, id) {
 }
 
 function updateCurrentStage(state) {
-  if (state.status === 'completed') {
+  if (state.status === 'completed' || state.status === 'cancelled') {
     state.current_stage = null
     return
   }
@@ -53,6 +53,14 @@ function updateCurrentStage(state) {
 function updateTaskStatus(state) {
   if (state.status === 'completed') {
     state.task_status = 'completed'
+    return
+  }
+  if (state.status === 'cancelled') {
+    state.task_status = 'cancelled'
+    return
+  }
+  if (state.status === 'shelved') {
+    state.task_status = 'shelved'
     return
   }
   const awaitingUser = Object.values(state.approvals).some((approval) => approval.status === 'pending')
@@ -371,6 +379,7 @@ function applyEvent(state, event) {
       break
     }
     case 'task.completed': {
+      invariant(state.status === 'active', `任务状态 ${state.status} 不能完成任务。`, 'EVENT_DOMAIN_INVALID')
       invariant(state.blockers.every((blocker) => blocker.status !== 'open'), '仍有阻塞项，不能完成任务。', 'EVENT_DOMAIN_INVALID')
       invariant(Object.values(state.approvals).every((approval) => approval.status !== 'pending'), '仍有待审批项，不能完成任务。', 'EVENT_DOMAIN_INVALID')
       invariant(
@@ -379,6 +388,46 @@ function applyEvent(state, event) {
         'EVENT_DOMAIN_INVALID',
       )
       state.status = 'completed'
+      break
+    }
+    case 'task.cancelled': {
+      invariant(
+        ['active', 'shelved'].includes(state.status),
+        `任务状态 ${state.status} 不能取消。`,
+        'EVENT_DOMAIN_INVALID',
+      )
+      state.status = 'cancelled'
+      state.status_reason = payload.reason ?? null
+      state.cancelled_at = event.occurred_at
+      state.cancelled_by = event.actor
+      delete state.shelved_at
+      delete state.shelved_by
+      break
+    }
+    case 'task.shelved': {
+      invariant(
+        state.status === 'active',
+        `任务状态 ${state.status} 不能搁置。`,
+        'EVENT_DOMAIN_INVALID',
+      )
+      state.status = 'shelved'
+      state.status_reason = payload.reason ?? null
+      state.shelved_at = event.occurred_at
+      state.shelved_by = event.actor
+      break
+    }
+    case 'task.resumed': {
+      invariant(
+        ['shelved', 'cancelled'].includes(state.status),
+        `任务状态 ${state.status} 不需要恢复。`,
+        'EVENT_DOMAIN_INVALID',
+      )
+      state.status = 'active'
+      delete state.status_reason
+      delete state.shelved_at
+      delete state.shelved_by
+      delete state.cancelled_at
+      delete state.cancelled_by
       break
     }
     default:
