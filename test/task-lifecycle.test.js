@@ -91,4 +91,14 @@ test('shelve / resume / cancel 生命周期事件、门禁与 SessionStart 候�
 
   assert.equal((await runCli(root, ['rebuild', 'LIFE-1'])).code, 0)
   assert.equal((await runCli(root, ['validate', 'LIFE-1'])).code, 0)
+
+  // 4. 从 cancelled 恢复：current_stage 恢复、取消字段清空
+  const resumedFromCancel = JSON.parse((await runCli(root, [
+    'resume', 'LIFE-1', '--note', '重新启用', '--actor', 'user', '--json',
+  ])).stdout)
+  assert.equal(resumedFromCancel.status, 'active')
+  assert.equal(resumedFromCancel.current_stage, 'CHECK')
+  assert.equal(resumedFromCancel.cancelled_at, undefined)
+  assert.equal(resumedFromCancel.cancelled_by, undefined)
+  assert.equal((await runCli(root, ['validate', 'LIFE-1'])).code, 0)
 })

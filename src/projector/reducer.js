@@ -154,6 +154,7 @@ function applyEvent(state, event) {
       break
     }
     case 'stage.started': {
+      invariant(state.status === 'active', `任务状态 ${state.status} 不能推进阶段。`, 'EVENT_DOMAIN_INVALID')
       const stage = getStage(state, payload.stage)
       invariant(stage.selected, `${payload.stage} 未被任务画像选中。`, 'EVENT_DOMAIN_INVALID')
       invariant(state.current_stage === payload.stage, `${payload.stage} 不是当前阶段。`, 'EVENT_DOMAIN_INVALID')
@@ -163,6 +164,7 @@ function applyEvent(state, event) {
       break
     }
     case 'stage.completed': {
+      invariant(state.status === 'active', `任务状态 ${state.status} 不能完成阶段。`, 'EVENT_DOMAIN_INVALID')
       const stage = getStage(state, payload.stage)
       invariant(state.current_stage === payload.stage, `${payload.stage} 不是当前阶段。`, 'EVENT_DOMAIN_INVALID')
       invariant(stage.status === 'in_progress', `${payload.stage} 不能从 ${stage.status} 完成。`, 'EVENT_DOMAIN_INVALID')
@@ -173,6 +175,7 @@ function applyEvent(state, event) {
     case 'stage.skipped': {
       const stage = getStage(state, payload.stage)
       if (stage.selected) {
+        invariant(state.status === 'active', `任务状态 ${state.status} 不能跳过阶段。`, 'EVENT_DOMAIN_INVALID')
         invariant(payload.runtime_skip === true, `${payload.stage} 缺少运行时跳过标记。`, 'EVENT_DOMAIN_INVALID')
         const autoSkipPrototype = event.actor === 'agent:codex'
           && payload.auto_skip === true
@@ -192,6 +195,7 @@ function applyEvent(state, event) {
           'EVENT_DOMAIN_INVALID',
         )
       } else {
+        invariant(state.status !== 'new', `任务状态 ${state.status} 不能跳过阶段。`, 'EVENT_DOMAIN_INVALID')
         invariant(stage.status === 'pending', `${payload.stage} 不能从 ${stage.status} 跳过。`, 'EVENT_DOMAIN_INVALID')
       }
       stage.status = 'skipped'
@@ -200,6 +204,7 @@ function applyEvent(state, event) {
       break
     }
     case 'stage.unskipped': {
+      invariant(state.status === 'active', `任务状态 ${state.status} 不能撤销跳过。`, 'EVENT_DOMAIN_INVALID')
       const stage = getStage(state, payload.stage)
       invariant(stage.selected, `${payload.stage} 未被任务画像选中。`, 'EVENT_DOMAIN_INVALID')
       invariant(event.actor === 'user', `${payload.stage} 只能由用户撤销跳过。`, 'EVENT_DOMAIN_INVALID')
@@ -264,6 +269,7 @@ function applyEvent(state, event) {
       break
     }
     case 'stage.recovery_attempted': {
+      invariant(state.status === 'active', `任务状态 ${state.status} 不能记录恢复尝试。`, 'EVENT_DOMAIN_INVALID')
       const stage = getStage(state, payload.stage)
       invariant(state.current_stage === payload.stage, `${payload.stage} 不是当前阶段。`, 'EVENT_DOMAIN_INVALID')
       invariant(['pending', 'in_progress'].includes(stage.status), `${payload.stage} 当前状态不能记录恢复尝试。`, 'EVENT_DOMAIN_INVALID')
@@ -279,6 +285,7 @@ function applyEvent(state, event) {
       break
     }
     case 'stage.blocked': {
+      invariant(state.status === 'active', `任务状态 ${state.status} 不能阻塞阶段。`, 'EVENT_DOMAIN_INVALID')
       const stage = getStage(state, payload.stage)
       invariant(state.current_stage === payload.stage, `${payload.stage} 不是当前阶段。`, 'EVENT_DOMAIN_INVALID')
       invariant(['pending', 'in_progress'].includes(stage.status), `${payload.stage} 不能从 ${stage.status} 阻塞。`, 'EVENT_DOMAIN_INVALID')
@@ -308,6 +315,7 @@ function applyEvent(state, event) {
       break
     }
     case 'stage.unblocked': {
+      invariant(state.status === 'active', `任务状态 ${state.status} 不能解除阻塞。`, 'EVENT_DOMAIN_INVALID')
       const blocker = state.blockers.find((item) => item.id === payload.blocker_id)
       invariant(blocker && blocker.status === 'open', `阻塞项 ${payload.blocker_id} 不存在或已解决。`, 'EVENT_DOMAIN_INVALID')
       blocker.status = 'resolved'
@@ -322,6 +330,7 @@ function applyEvent(state, event) {
       break
     }
     case 'approval.required': {
+      invariant(state.status === 'active', `任务状态 ${state.status} 不能发起审批。`, 'EVENT_DOMAIN_INVALID')
       invariant(state.approvals[payload.name]?.status !== 'pending', `审批 ${payload.name} 已在等待。`, 'EVENT_DOMAIN_INVALID')
       state.approvals[payload.name] = {
         status: 'pending',
@@ -335,6 +344,7 @@ function applyEvent(state, event) {
       break
     }
     case 'approval.granted': {
+      invariant(state.status === 'active', `任务状态 ${state.status} 不能批准审批。`, 'EVENT_DOMAIN_INVALID')
       const existing = state.approvals[payload.name] ?? {
         status: 'pending',
         scope: payload.scope ?? null,
@@ -354,6 +364,7 @@ function applyEvent(state, event) {
       break
     }
     case 'artifact.recorded': {
+      invariant(state.status === 'active', `任务状态 ${state.status} 不能登记产物。`, 'EVENT_DOMAIN_INVALID')
       state.artifacts.push({
         id: event.event_id,
         stage: payload.stage,
@@ -366,6 +377,7 @@ function applyEvent(state, event) {
       break
     }
     case 'check.recorded': {
+      invariant(state.status === 'active', `任务状态 ${state.status} 不能登记检查。`, 'EVENT_DOMAIN_INVALID')
       state.checks.push({
         id: event.event_id,
         stage: payload.stage,

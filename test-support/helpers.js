@@ -66,6 +66,7 @@ export async function runCli(root, args, { expectFailure = false, env = {} } = {
         ...process.env,
         CODEX_HOME: path.join(root, '.test-codex-home'),
         HARNESS_REVIEW_ENGINE_CLI: 'disabled',
+        HARNESS_TITLE_SYNC: 'disabled',
         ...env,
       },
       maxBuffer: 1024 * 1024,

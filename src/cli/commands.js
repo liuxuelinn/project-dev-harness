@@ -249,7 +249,7 @@ export async function skipStageCommand(context, positional, options) {
     invariant(actor === 'user', '跳过阶段必须由用户明确确认，并传入 --actor user。', 'STAGE_SKIP_ACTOR_REQUIRED')
     invariant(options['confirm-skip'] === true, '跳过阶段必须显式传入 --confirm-skip。', 'STAGE_SKIP_CONFIRMATION_REQUIRED')
   }
-  return (await mutateBoundTask(context, taskId, (state, events) => {
+  const state = (await mutateBoundTask(context, taskId, (state, events) => {
     if (autoSkipPrototype) {
       invariant(
         canAutoSkipLegacyPrototypeStage(state, stage, context.config),
@@ -281,6 +281,10 @@ export async function skipStageCommand(context, positional, options) {
       createEvent({ taskId, actor, type: 'task.completed', payload: {} }),
     ]
   })).state
+  if (state.status === 'completed') {
+    await syncAntigravityTitleBestEffort(taskId, 'verify')
+  }
+  return state
 }
 
 export async function unskipStageCommand(context, positional, options) {
@@ -724,9 +728,10 @@ export async function migratePresetCommand(context, positional, options) {
 const execFileAsync = promisify(execFile)
 
 async function syncAntigravityTitleBestEffort(taskId, status) {
+  if (process.env.HARNESS_TITLE_SYNC === 'disabled') return
   if (!process.env.ANTIGRAVITY_LS_ADDRESS || !process.env.ANTIGRAVITY_CSRF_TOKEN) return
   const helperPath = path.join(os.homedir(), '.config', 'agent-prefs', 'collab_helper.py')
-  const match = String(taskId || '').match(/(\d{4,7})/)
+  const match = String(taskId || '').trim().match(/^BBS[-_]?(\d{4,7})$/i)
   if (!match) return
   try {
     await execFileAsync('python3', [helperPath, 'set-status', status, '--bbs-id', match[1]], {
